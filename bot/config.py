@@ -71,6 +71,8 @@ class BotConfig:
     min_range_reversion_volume_ratio: float
     min_range_reversion_score: int
     range_reversion_score_bonus: float
+    min_range_reversion_boundary_touches: int
+    min_range_reversion_width_pct: float
 
     @classmethod
     def default(cls) -> "BotConfig":
@@ -136,9 +138,11 @@ class BotConfig:
             enable_range_reversion_entry=True,
             range_reversion_lookback=20,
             range_reversion_edge_pct=0.25,
-            min_range_reversion_volume_ratio=1.2,
-            min_range_reversion_score=55,
-            range_reversion_score_bonus=25.0,
+            min_range_reversion_volume_ratio=1.4,
+            min_range_reversion_score=65,
+            range_reversion_score_bonus=15.0,
+            min_range_reversion_boundary_touches=2,
+            min_range_reversion_width_pct=0.006,
         )
 
 

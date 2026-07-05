@@ -44,7 +44,10 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(cfg.funding_interval_hours, 8)
         self.assertTrue(cfg.enable_live_costs)
         self.assertTrue(cfg.enable_range_reversion_entry)
-        self.assertEqual(cfg.min_range_reversion_score, 55)
+        self.assertEqual(cfg.min_range_reversion_score, 65)
+        self.assertEqual(cfg.range_reversion_score_bonus, 15.0)
+        self.assertEqual(cfg.min_range_reversion_boundary_touches, 2)
+        self.assertEqual(cfg.min_range_reversion_width_pct, 0.006)
         self.assertEqual(cfg.breakeven_activation_r, 0.0)
         self.assertEqual(cfg.partial_take_profit_r, 0.0)
         self.assertEqual(cfg.partial_take_profit_pct, 0.0)
@@ -84,6 +87,9 @@ class ConfigTests(unittest.TestCase):
                         "enable_live_costs: false",
                         "enable_range_reversion_entry: false",
                         "min_range_reversion_score: 60",
+                        "range_reversion_score_bonus: 10",
+                        "min_range_reversion_boundary_touches: 3",
+                        "min_range_reversion_width_pct: 0.012",
                         "breakeven_activation_r: 1.1",
                         "partial_take_profit_r: 1.8",
                         "partial_take_profit_pct: 0.4",
@@ -122,6 +128,9 @@ class ConfigTests(unittest.TestCase):
         self.assertFalse(cfg.enable_live_costs)
         self.assertFalse(cfg.enable_range_reversion_entry)
         self.assertEqual(cfg.min_range_reversion_score, 60)
+        self.assertEqual(cfg.range_reversion_score_bonus, 10.0)
+        self.assertEqual(cfg.min_range_reversion_boundary_touches, 3)
+        self.assertEqual(cfg.min_range_reversion_width_pct, 0.012)
         self.assertEqual(cfg.breakeven_activation_r, 1.1)
         self.assertEqual(cfg.partial_take_profit_r, 1.8)
         self.assertEqual(cfg.partial_take_profit_pct, 0.4)
@@ -141,13 +150,18 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(aggressive.candidate_limit, 60)
         self.assertEqual(aggressive.market_data_prefetch_limit, 120)
         self.assertEqual(aggressive.live_kline_workers, 8)
-        self.assertEqual(aggressive.min_24h_quote_volume_usdt, 5_000_000.0)
+        self.assertEqual(aggressive.min_24h_quote_volume_usdt, 25_000_000.0)
         self.assertEqual(aggressive.breakeven_activation_r, 1.0)
         self.assertEqual(aggressive.partial_take_profit_r, 1.5)
         self.assertEqual(aggressive.partial_take_profit_pct, 0.5)
         self.assertEqual(aggressive.min_breakout_buffer_pct, 0.001)
-        self.assertEqual(aggressive.min_stop_cost_ratio, 3.0)
-        self.assertEqual(aggressive.max_order_book_spread_pct, 0.0015)
+        self.assertEqual(aggressive.min_stop_cost_ratio, 5.0)
+        self.assertEqual(aggressive.max_order_book_spread_pct, 0.001)
+        self.assertEqual(aggressive.min_range_reversion_volume_ratio, 1.6)
+        self.assertEqual(aggressive.min_range_reversion_score, 70)
+        self.assertEqual(aggressive.range_reversion_score_bonus, 12.0)
+        self.assertEqual(aggressive.min_range_reversion_boundary_touches, 2)
+        self.assertEqual(aggressive.min_range_reversion_width_pct, 0.008)
         self.assertEqual(aggressive.cooldown_after_stop_minutes, 240)
         self.assertEqual(aggressive.max_symbol_stopouts_per_day, 1)
 

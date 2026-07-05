@@ -113,6 +113,51 @@ class ScoringStackTests(unittest.TestCase):
         self.assertFalse(range_reversion_long(failed_chase, lookback=20, edge_pct=0.25, min_volume_ratio=1.2))
         self.assertFalse(range_reversion_long(failed_bearish, lookback=20, edge_pct=0.25, min_volume_ratio=1.2))
 
+    def test_range_reversion_long_requires_confirmed_support_touches(self):
+        base = [Candle(i, 100, 101, 99, 100, 100) for i in range(18)]
+        single_support_touch = base + [
+            Candle(18, 100, 105, 95, 100, 100),
+            Candle(19, 100, 101, 99, 100, 100),
+        ]
+        second_support_touch = base + [
+            Candle(18, 100, 105, 95, 100, 100),
+            Candle(19, 100, 101, 95.5, 100, 100),
+        ]
+        reclaim = Candle(21, 96, 99, 95.2, 98, 180)
+
+        self.assertFalse(
+            range_reversion_long(
+                single_support_touch + [reclaim],
+                lookback=20,
+                edge_pct=0.25,
+                min_volume_ratio=1.2,
+                min_boundary_touches=2,
+            )
+        )
+        self.assertTrue(
+            range_reversion_long(
+                second_support_touch + [reclaim],
+                lookback=20,
+                edge_pct=0.25,
+                min_volume_ratio=1.2,
+                min_boundary_touches=2,
+            )
+        )
+
+    def test_range_reversion_rejects_too_narrow_ranges(self):
+        base = [Candle(i, 100.0, 100.2, 99.8, 100.0, 100.0) for i in range(20)]
+        reclaim = Candle(21, 99.9, 100.0, 99.8, 99.95, 180.0)
+
+        self.assertFalse(
+            range_reversion_long(
+                base + [reclaim],
+                lookback=20,
+                edge_pct=0.25,
+                min_volume_ratio=1.2,
+                min_width_pct=0.01,
+            )
+        )
+
     def test_range_reversion_short_requires_resistance_rejection(self):
         base = [Candle(i, 100, 105, 95, 100, 100) for i in range(20)]
         rejection = base + [Candle(21, 104, 104.8, 101, 102, 180)]
@@ -122,6 +167,37 @@ class ScoringStackTests(unittest.TestCase):
         self.assertTrue(range_reversion_short(rejection, lookback=20, edge_pct=0.25, min_volume_ratio=1.2))
         self.assertFalse(range_reversion_short(failed_chase, lookback=20, edge_pct=0.25, min_volume_ratio=1.2))
         self.assertFalse(range_reversion_short(failed_bullish, lookback=20, edge_pct=0.25, min_volume_ratio=1.2))
+
+    def test_range_reversion_short_requires_confirmed_resistance_touches(self):
+        base = [Candle(i, 100, 101, 99, 100, 100) for i in range(18)]
+        single_resistance_touch = base + [
+            Candle(18, 100, 105, 95, 100, 100),
+            Candle(19, 100, 101, 99, 100, 100),
+        ]
+        second_resistance_touch = base + [
+            Candle(18, 100, 105, 95, 100, 100),
+            Candle(19, 100, 104.5, 99, 100, 100),
+        ]
+        rejection = Candle(21, 104, 104.8, 101, 102, 180)
+
+        self.assertFalse(
+            range_reversion_short(
+                single_resistance_touch + [rejection],
+                lookback=20,
+                edge_pct=0.25,
+                min_volume_ratio=1.2,
+                min_boundary_touches=2,
+            )
+        )
+        self.assertTrue(
+            range_reversion_short(
+                second_resistance_touch + [rejection],
+                lookback=20,
+                edge_pct=0.25,
+                min_volume_ratio=1.2,
+                min_boundary_touches=2,
+            )
+        )
 
     def test_basket_leaders_marks_only_strongest_names(self):
         candidates = [

@@ -9,11 +9,11 @@ medium_term_interval: 4h
 medium_term_kline_limit: 90
 medium_term_candidate_limit: 20
 symbols_exclude: [BTCUSDT, ETHUSDT]
-min_24h_quote_volume_usdt: 5000000
+min_24h_quote_volume_usdt: 25000000
 candidate_limit: 60
-min_entry_score: 55
+min_entry_score: 58
 a_grade_score: 70
-b_grade_score: 55
+b_grade_score: 58
 a_grade_risk_pct: 0.01
 b_grade_risk_pct: 0.006
 enable_open_interest_factor: true
@@ -30,8 +30,8 @@ min_direct_breakout_volume_ratio: 1.5
 require_strong_regime_alignment: true
 min_break_retest_grade: A
 max_symbol_stopouts_per_day: 1
-min_stop_cost_ratio: 3
-max_order_book_spread_pct: 0.0015
+min_stop_cost_ratio: 5
+max_order_book_spread_pct: 0.001
 extreme_funding_rate_abs: 0.001
 extreme_long_short_ratio: 2.5
 max_concurrent_positions: 1
@@ -59,6 +59,8 @@ cooldown_after_stop_minutes: 240
 enable_range_reversion_entry: true
 range_reversion_lookback: 20
 range_reversion_edge_pct: 0.25
-min_range_reversion_volume_ratio: 1.2
-min_range_reversion_score: 55
-range_reversion_score_bonus: 25
+min_range_reversion_volume_ratio: 1.6
+min_range_reversion_score: 70
+range_reversion_score_bonus: 12
+min_range_reversion_boundary_touches: 2
+min_range_reversion_width_pct: 0.008

@@ -531,6 +531,8 @@ def _select_entry_mode(cfg: BotConfig, candles: list[Candle], direction: Directi
     range_lookback = max(1, int(getattr(cfg, "range_reversion_lookback", 20)))
     range_edge_pct = max(0.0, float(getattr(cfg, "range_reversion_edge_pct", 0.25)))
     range_volume_ratio = max(0.0, float(getattr(cfg, "min_range_reversion_volume_ratio", 1.0)))
+    range_boundary_touches = max(1, int(getattr(cfg, "min_range_reversion_boundary_touches", 1)))
+    range_width_pct = max(0.0, float(getattr(cfg, "min_range_reversion_width_pct", 0.0)))
     if direction == "LONG":
         if cfg.entry_mode_direct_breakout and direct_breakout_long(
             candles,
@@ -545,7 +547,14 @@ def _select_entry_mode(cfg: BotConfig, candles: list[Candle], direction: Directi
         if (
             getattr(cfg, "enable_range_reversion_entry", False)
             and market_regime == "RANGE"
-            and range_reversion_long(candles, lookback=range_lookback, edge_pct=range_edge_pct, min_volume_ratio=range_volume_ratio)
+            and range_reversion_long(
+                candles,
+                lookback=range_lookback,
+                edge_pct=range_edge_pct,
+                min_volume_ratio=range_volume_ratio,
+                min_boundary_touches=range_boundary_touches,
+                min_width_pct=range_width_pct,
+            )
         ):
             return "RANGE_REVERSION"
     else:
@@ -562,7 +571,14 @@ def _select_entry_mode(cfg: BotConfig, candles: list[Candle], direction: Directi
         if (
             getattr(cfg, "enable_range_reversion_entry", False)
             and market_regime == "RANGE"
-            and range_reversion_short(candles, lookback=range_lookback, edge_pct=range_edge_pct, min_volume_ratio=range_volume_ratio)
+            and range_reversion_short(
+                candles,
+                lookback=range_lookback,
+                edge_pct=range_edge_pct,
+                min_volume_ratio=range_volume_ratio,
+                min_boundary_touches=range_boundary_touches,
+                min_width_pct=range_width_pct,
+            )
         ):
             return "RANGE_REVERSION"
     return "NONE"

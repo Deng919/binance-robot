@@ -59,6 +59,8 @@ cooldown_after_stop_minutes: 60
 enable_range_reversion_entry: true
 range_reversion_lookback: 20
 range_reversion_edge_pct: 0.25
-min_range_reversion_volume_ratio: 1.2
-min_range_reversion_score: 60
-range_reversion_score_bonus: 20
+min_range_reversion_volume_ratio: 1.4
+min_range_reversion_score: 65
+range_reversion_score_bonus: 15
+min_range_reversion_boundary_touches: 2
+min_range_reversion_width_pct: 0.006

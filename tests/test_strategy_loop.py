@@ -243,6 +243,7 @@ class StrategyLoopTests(unittest.TestCase):
             min_entry_score=55,
             a_grade_score=70,
             b_grade_score=55,
+            min_range_reversion_score=55,
             min_stop_cost_ratio=0.0,
         )
         client = RangeReversionLoopFakeClient()
@@ -589,6 +590,7 @@ class RangeReversionLoopFakeClient(LoopFakeClient):
             "taker_buy_sell_ratio": 1.8,
             "funding_rate": 0.0001,
             "long_short_ratio": 1.0,
+            "is_basket_leader": True,
         }
 
 

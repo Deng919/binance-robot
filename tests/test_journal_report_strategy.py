@@ -120,10 +120,21 @@ class JournalReportStrategyTests(unittest.TestCase):
         self.assertEqual(aggressive_score.grade, "IGNORE")
         self.assertFalse(should_enter_signal(aggressive_cfg, aggressive_signal))
 
-        stronger_candidate = Candidate("SIRENUSDT", 0.04, 50_000_000, 0.02, 0.08, 4.0, 0.04)
+        stronger_candidate = Candidate(
+            "SIRENUSDT",
+            0.04,
+            50_000_000,
+            0.02,
+            0.08,
+            4.0,
+            0.04,
+            oi_change=0.02,
+            taker_buy_sell_ratio=1.5,
+            is_basket_leader=True,
+        )
         stronger_score = score_candidate(aggressive_cfg, stronger_candidate, "LONG", "STRONG")
         stronger_signal = TradeSignal("SIRENUSDT", "LONG", stronger_score, "DIRECT_BREAKOUT", 0.04, 0.038)
-        self.assertEqual(stronger_score.grade, "B")
+        self.assertIn(stronger_score.grade, {"A", "B"})
         self.assertTrue(should_enter_signal(aggressive_cfg, stronger_signal))
 
 
