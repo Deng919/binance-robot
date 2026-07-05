@@ -12,6 +12,7 @@ from bot.cost_model import CostModel, build_cost_model_from_config
 from bot.env_loader import load_binance_credentials
 from bot.journal import JsonlJournal
 from bot.models import ClosedTrade
+from bot.replay_capture import build_replay_payload, parse_symbol_list, write_replay_payload
 from bot.report import build_report
 from bot.runner import (
     run_dry_scan,
@@ -65,6 +66,14 @@ def main(argv: list[str] | None = None) -> int:
     walk_forward.add_argument("--test-window", type=int, default=60)
     walk_forward.add_argument("--step", type=int, default=None)
     walk_forward.add_argument("--min-oos-trades", type=int, default=30)
+
+    capture_replay = sub.add_parser("capture-replay")
+    capture_replay.add_argument("--config", default=None)
+    capture_replay.add_argument("--output", required=True)
+    capture_replay.add_argument("--symbols", default=None)
+    capture_replay.add_argument("--interval", default=None)
+    capture_replay.add_argument("--limit", type=int, default=None)
+    capture_replay.add_argument("--no-metrics", action="store_true")
 
     report = sub.add_parser("report")
     report.add_argument("--journal", required=True)
@@ -136,6 +145,19 @@ def main(argv: list[str] | None = None) -> int:
             min_oos_trades=args.min_oos_trades,
         )
         print(json.dumps(result, ensure_ascii=False, indent=2, sort_keys=True))
+        return 0
+    if args.command == "capture-replay":
+        cfg = load_config(args.config)
+        payload = build_replay_payload(
+            cfg,
+            BinancePublicClient(),
+            symbols=parse_symbol_list(args.symbols),
+            interval=args.interval,
+            limit=args.limit,
+            include_metrics=not args.no_metrics,
+        )
+        write_replay_payload(args.output, payload)
+        print(f"capture-replay wrote {len(payload.get('symbols', []))} symbols to {args.output}")
         return 0
     if args.command == "report":
         journal = JsonlJournal(Path(args.journal))

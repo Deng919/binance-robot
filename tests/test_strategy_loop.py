@@ -70,6 +70,55 @@ class StrategyLoopTests(unittest.TestCase):
         self.assertEqual(closed_trade["direction"], "LONG")
         self.assertGreater(closed_trade["net_pnl"], 0)
 
+    def test_replay_strategy_uses_historical_metrics_for_signal_time(self):
+        replay_data = {
+            "market_regime": "STRONG",
+            "tickers": [
+                {
+                    "symbol": "DOGEUSDT",
+                    "last_price": 111.0,
+                    "quote_volume_24h": 80_000_000,
+                    "price_change_pct_24h": 0.18,
+                }
+            ],
+            "filters": {"DOGEUSDT": {"min_qty": 1, "step_size": 1, "min_notional": 5}},
+            "candles": {"DOGEUSDT": _breakout_replay_candles()},
+            "metrics": {
+                "DOGEUSDT": {
+                    "oi_change": 0.0,
+                    "taker_buy_sell_ratio": 0.5,
+                    "funding_rate": 0.0,
+                    "long_short_ratio": 1.0,
+                }
+            },
+            "metrics_history": {
+                "DOGEUSDT": [
+                    {
+                        "timestamp": row[0],
+                        "oi_change": 0.02,
+                        "taker_buy_sell_ratio": 2.2,
+                        "funding_rate": 0.0004,
+                        "long_short_ratio": 1.2,
+                    }
+                    for row in _breakout_replay_candles()
+                ]
+            },
+        }
+        cfg = replace(BotConfig.default(), min_entry_score=45, a_grade_score=65, b_grade_score=45, min_stop_cost_ratio=0.0)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "replay.json"
+            path.write_text(json.dumps(replay_data), encoding="utf-8")
+            journal = JsonlJournal(Path(tmp) / "events.jsonl")
+
+            run_replay_strategy_file(cfg, path, journal)
+            rows = list(journal.read_events())
+
+        signals = [row["data"] for row in rows if row["type"] == "signal" and row["data"]["symbol"] == "DOGEUSDT"]
+        self.assertTrue(signals)
+        self.assertEqual(signals[-1]["score"]["factors"]["taker_flow"], 10.0)
+        open_position = next(row["data"] for row in rows if row["type"] == "open_position")
+        self.assertEqual(open_position["funding_rate"], 0.0004)
+
     def test_paper_strategy_loop_carries_position_between_iterations(self):
         cfg = replace(BotConfig.default(), timeout_max_minutes=1)
         client = LoopFakeClient()

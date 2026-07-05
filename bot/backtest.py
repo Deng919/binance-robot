@@ -171,7 +171,42 @@ def _slice_replay_data(data: dict[str, Any], start: int, end: int) -> dict[str, 
         for symbol, rows in candles.items()
         if isinstance(rows, list)
     }
+    sliced["metrics_history"] = _slice_metrics_history(data.get("metrics_history"), sliced["candles"])
     return sliced
+
+
+def _slice_metrics_history(history: Any, candles_by_symbol: dict[str, list[Any]]) -> dict[str, list[dict[str, Any]]]:
+    if not isinstance(history, dict):
+        return {}
+    sliced: dict[str, list[dict[str, Any]]] = {}
+    for symbol, rows in history.items():
+        candles = candles_by_symbol.get(symbol, [])
+        if not candles or not isinstance(rows, list):
+            continue
+        start_time = _row_open_time(candles[0])
+        end_time = _row_open_time(candles[-1])
+        selected = [
+            row
+            for row in rows
+            if isinstance(row, dict) and start_time <= _metric_timestamp(row) <= end_time
+        ]
+        if selected:
+            sliced[symbol] = selected
+    return sliced
+
+
+def _row_open_time(row: Any) -> int:
+    try:
+        return int(float(row[0]))
+    except (TypeError, ValueError, IndexError):
+        return 0
+
+
+def _metric_timestamp(row: dict[str, Any]) -> int:
+    try:
+        return int(float(row.get("timestamp")))
+    except (TypeError, ValueError):
+        return 0
 
 
 def _walk_forward_verdict(

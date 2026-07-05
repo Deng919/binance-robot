@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 from bot.cost_model import FeeRates
 from bot.cli import main
+from bot.models import Candle, MarketSnapshot, SymbolFilter
 
 
 class CliTests(unittest.TestCase):
@@ -177,6 +178,28 @@ class CliTests(unittest.TestCase):
         self.assertIn("aggregate", payload)
         self.assertIn("verdict", payload)
 
+    def test_capture_replay_command_writes_historical_metrics_payload(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            output_path = Path(tmp) / "captured.json"
+            with patch("bot.cli.BinancePublicClient", return_value=CaptureReplayCliFakeClient()):
+                code = main(
+                    [
+                        "capture-replay",
+                        "--output",
+                        str(output_path),
+                        "--symbols",
+                        "DOGEUSDT",
+                        "--limit",
+                        "3",
+                    ]
+                )
+
+            payload = json.loads(output_path.read_text(encoding="utf-8"))
+
+        self.assertEqual(code, 0)
+        self.assertEqual(payload["symbols"], ["DOGEUSDT"])
+        self.assertEqual(payload["metrics_history"]["DOGEUSDT"][1]["taker_buy_sell_ratio"], 1.7)
+
     def test_medium_term_command_prints_replay_analysis(self):
         replay_data = {
             "tickers": [
@@ -260,6 +283,28 @@ class CliTests(unittest.TestCase):
         rows[160] = [160, 100.0, 112.0, 99.0, 111.0, 1000.0]
         rows[161] = [161, 111.0, 116.0, 110.0, 115.0, 900.0]
         return rows
+
+
+class CaptureReplayCliFakeClient:
+    def exchange_filters(self):
+        return {"DOGEUSDT": SymbolFilter("DOGEUSDT", 1, 1, 5)}
+
+    def tickers_24h(self):
+        return [MarketSnapshot("DOGEUSDT", 0.2, 50_000_000, 0.12)]
+
+    def klines(self, symbol, interval, limit):
+        return [
+            Candle(1000, 1.0, 1.1, 0.9, 1.0, 100),
+            Candle(1300, 1.0, 1.2, 0.9, 1.1, 140),
+            Candle(1600, 1.1, 1.3, 1.0, 1.2, 180),
+        ]
+
+    def historical_candidate_metrics(self, symbol, period, limit, start_time=None, end_time=None):
+        return [
+            {"timestamp": 1000, "taker_buy_sell_ratio": 1.1},
+            {"timestamp": 1300, "taker_buy_sell_ratio": 1.7},
+            {"timestamp": 1600, "taker_buy_sell_ratio": 1.4},
+        ]
 
 
 if __name__ == "__main__":

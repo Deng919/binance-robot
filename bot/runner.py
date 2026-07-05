@@ -88,7 +88,7 @@ def run_replay_strategy_file(
 
         signal_candles_by_symbol = _closed_signal_candles_by_symbol(visible_candles_by_symbol)
         candidates = build_candidates(cfg, filters, tickers, signal_candles_by_symbol)
-        candidates = _apply_candidate_metrics(candidates, data.get("metrics", {}))
+        candidates = _apply_candidate_metrics(candidates, _replay_metrics_for_signal_candles(data, signal_candles_by_symbol))
         market_regime = market_regime_override or _infer_candidate_regime(
             candidates,
             btc_candles=signal_candles_by_symbol.get("BTCUSDT"),
@@ -384,6 +384,59 @@ def _apply_candidate_metrics(candidates: list[Candidate], metrics_by_symbol: Any
         allowed_metrics = {key: value for key, value in raw_metrics.items() if key in candidate_fields and key != "symbol"}
         enriched.append(replace(candidate, **allowed_metrics))
     return enriched
+
+
+def _replay_metrics_for_signal_candles(
+    data: dict[str, Any],
+    signal_candles_by_symbol: dict[str, list[Candle]],
+) -> dict[str, dict[str, Any]]:
+    metrics = _static_replay_metrics(data.get("metrics", {}))
+    history = data.get("metrics_history", {})
+    if not isinstance(history, dict):
+        return metrics
+    for symbol, candles in signal_candles_by_symbol.items():
+        if not candles:
+            continue
+        historical = _latest_historical_metrics(history.get(symbol), candles[-1].open_time)
+        if historical is None:
+            continue
+        merged = dict(metrics.get(symbol, {}))
+        merged.update(historical)
+        merged.pop("timestamp", None)
+        metrics[symbol] = merged
+    return metrics
+
+
+def _static_replay_metrics(raw_metrics: Any) -> dict[str, dict[str, Any]]:
+    if not isinstance(raw_metrics, dict):
+        return {}
+    metrics: dict[str, dict[str, Any]] = {}
+    for symbol, values in raw_metrics.items():
+        if isinstance(symbol, str) and isinstance(values, dict):
+            metrics[symbol] = dict(values)
+    return metrics
+
+
+def _latest_historical_metrics(rows: Any, timestamp: int) -> dict[str, Any] | None:
+    if not isinstance(rows, list):
+        return None
+    selected: dict[str, Any] | None = None
+    selected_timestamp = -1
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        row_timestamp = _safe_int(row.get("timestamp"))
+        if selected_timestamp < row_timestamp <= timestamp:
+            selected = row
+            selected_timestamp = row_timestamp
+    return dict(selected) if selected is not None else None
+
+
+def _safe_int(value: Any) -> int:
+    try:
+        return int(float(value))
+    except (TypeError, ValueError):
+        return 0
 
 
 def _enrich_live_candidates(cfg: BotConfig, client: Any, candidates: list[Candidate]) -> list[Candidate]:

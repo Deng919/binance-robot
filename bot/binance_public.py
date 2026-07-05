@@ -65,8 +65,15 @@ class BinancePublicClient:
             for row in data
         ]
 
-    def klines(self, symbol: str, interval: str, limit: int) -> list[Candle]:
-        query = urlencode({"symbol": symbol, "interval": interval, "limit": limit})
+    def klines(
+        self,
+        symbol: str,
+        interval: str,
+        limit: int,
+        start_time: int | None = None,
+        end_time: int | None = None,
+    ) -> list[Candle]:
+        query = urlencode(_with_time_range({"symbol": symbol, "interval": interval, "limit": limit}, start_time, end_time))
         data = self.transport.get_json(f"{self.base_url}/fapi/v1/klines?{query}")
         return [
             Candle(
@@ -89,28 +96,55 @@ class BinancePublicClient:
             asks=[(float(price), float(quantity)) for price, quantity in data.get("asks", [])],
         )
 
-    def funding_rate_history(self, symbol: str, limit: int = 1) -> list[dict[str, Any]]:
-        query = urlencode({"symbol": symbol, "limit": limit})
+    def funding_rate_history(
+        self,
+        symbol: str,
+        limit: int = 1,
+        start_time: int | None = None,
+        end_time: int | None = None,
+    ) -> list[dict[str, Any]]:
+        query = urlencode(_with_time_range({"symbol": symbol, "limit": limit}, start_time, end_time))
         return self.transport.get_json(f"{self.base_url}/fapi/v1/fundingRate?{query}")
 
     def open_interest(self, symbol: str) -> dict[str, Any]:
         query = urlencode({"symbol": symbol})
         return self.transport.get_json(f"{self.base_url}/fapi/v1/openInterest?{query}")
 
-    def open_interest_history(self, symbol: str, period: str, limit: int) -> list[dict[str, Any]]:
-        query = urlencode({"symbol": symbol, "period": period, "limit": limit})
+    def open_interest_history(
+        self,
+        symbol: str,
+        period: str,
+        limit: int,
+        start_time: int | None = None,
+        end_time: int | None = None,
+    ) -> list[dict[str, Any]]:
+        query = urlencode(_with_time_range({"symbol": symbol, "period": period, "limit": limit}, start_time, end_time))
         return self.transport.get_json(f"{self.base_url}/futures/data/openInterestHist?{query}")
 
     def premium_index(self, symbol: str) -> dict[str, Any]:
         query = urlencode({"symbol": symbol})
         return self.transport.get_json(f"{self.base_url}/fapi/v1/premiumIndex?{query}")
 
-    def taker_buy_sell_ratio(self, symbol: str, period: str, limit: int) -> list[dict[str, Any]]:
-        query = urlencode({"symbol": symbol, "period": period, "limit": limit})
+    def taker_buy_sell_ratio(
+        self,
+        symbol: str,
+        period: str,
+        limit: int,
+        start_time: int | None = None,
+        end_time: int | None = None,
+    ) -> list[dict[str, Any]]:
+        query = urlencode(_with_time_range({"symbol": symbol, "period": period, "limit": limit}, start_time, end_time))
         return self.transport.get_json(f"{self.base_url}/futures/data/takerlongshortRatio?{query}")
 
-    def long_short_ratio(self, symbol: str, period: str, limit: int) -> list[dict[str, Any]]:
-        query = urlencode({"symbol": symbol, "period": period, "limit": limit})
+    def long_short_ratio(
+        self,
+        symbol: str,
+        period: str,
+        limit: int,
+        start_time: int | None = None,
+        end_time: int | None = None,
+    ) -> list[dict[str, Any]]:
+        query = urlencode(_with_time_range({"symbol": symbol, "period": period, "limit": limit}, start_time, end_time))
         return self.transport.get_json(f"{self.base_url}/futures/data/globalLongShortAccountRatio?{query}")
 
     def candidate_metrics(self, symbol: str) -> dict[str, float]:
@@ -139,6 +173,50 @@ class BinancePublicClient:
             metrics["funding_rate"] = _to_float(premium.get("lastFundingRate"))
         return metrics
 
+    def historical_candidate_metrics(
+        self,
+        symbol: str,
+        period: str,
+        limit: int,
+        start_time: int | None = None,
+        end_time: int | None = None,
+    ) -> list[dict[str, float]]:
+        bounded_limit = max(1, min(500, int(limit)))
+        rows_by_timestamp: dict[int, dict[str, float]] = {}
+
+        oi_rows = self._safe_public_call(self.open_interest_history, symbol, period, bounded_limit, start_time, end_time)
+        previous_oi = 0.0
+        for row in _sorted_time_rows(oi_rows, "timestamp"):
+            timestamp = _to_int(row.get("timestamp"))
+            current_oi = _to_float(row.get("sumOpenInterest"))
+            metrics = rows_by_timestamp.setdefault(timestamp, {"timestamp": float(timestamp)})
+            metrics["oi_change"] = (current_oi - previous_oi) / previous_oi if previous_oi > 0 else 0.0
+            previous_oi = current_oi
+
+        taker_rows = self._safe_public_call(self.taker_buy_sell_ratio, symbol, period, bounded_limit, start_time, end_time)
+        for row in _sorted_time_rows(taker_rows, "timestamp"):
+            timestamp = _to_int(row.get("timestamp"))
+            ratio = _to_float(row.get("buySellRatio"))
+            if ratio > 0:
+                rows_by_timestamp.setdefault(timestamp, {"timestamp": float(timestamp)})["taker_buy_sell_ratio"] = ratio
+
+        long_short_rows = self._safe_public_call(self.long_short_ratio, symbol, period, bounded_limit, start_time, end_time)
+        for row in _sorted_time_rows(long_short_rows, "timestamp"):
+            timestamp = _to_int(row.get("timestamp"))
+            ratio = _to_float(row.get("longShortRatio"))
+            if ratio > 0:
+                rows_by_timestamp.setdefault(timestamp, {"timestamp": float(timestamp)})["long_short_ratio"] = ratio
+
+        funding_rows = _sorted_time_rows(
+            self._safe_public_call(self.funding_rate_history, symbol, bounded_limit, start_time, end_time),
+            "fundingTime",
+        )
+        _carry_forward_funding(rows_by_timestamp, funding_rows)
+        return [
+            _normalise_metrics_timestamp(row)
+            for _, row in sorted(rows_by_timestamp.items())
+        ]
+
     def _safe_public_call(self, fn: Any, *args: Any) -> Any:
         try:
             return fn(*args)
@@ -151,3 +229,44 @@ def _to_float(value: Any) -> float:
         return float(value)
     except (TypeError, ValueError):
         return 0.0
+
+
+def _to_int(value: Any) -> int:
+    try:
+        return int(float(value))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _with_time_range(params: dict[str, Any], start_time: int | None, end_time: int | None) -> dict[str, Any]:
+    query = dict(params)
+    if start_time is not None:
+        query["startTime"] = int(start_time)
+    if end_time is not None:
+        query["endTime"] = int(end_time)
+    return query
+
+
+def _sorted_time_rows(rows: Any, key: str) -> list[dict[str, Any]]:
+    if not isinstance(rows, list):
+        return []
+    valid = [row for row in rows if isinstance(row, dict) and _to_int(row.get(key)) > 0]
+    return sorted(valid, key=lambda row: _to_int(row.get(key)))
+
+
+def _carry_forward_funding(rows_by_timestamp: dict[int, dict[str, float]], funding_rows: list[dict[str, Any]]) -> None:
+    if not rows_by_timestamp or not funding_rows:
+        return
+    funding_index = 0
+    current_rate = 0.0
+    for timestamp in sorted(rows_by_timestamp):
+        while funding_index < len(funding_rows) and _to_int(funding_rows[funding_index].get("fundingTime")) <= timestamp:
+            current_rate = _to_float(funding_rows[funding_index].get("fundingRate"))
+            funding_index += 1
+        rows_by_timestamp[timestamp]["funding_rate"] = current_rate
+
+
+def _normalise_metrics_timestamp(row: dict[str, float]) -> dict[str, float]:
+    normalized = dict(row)
+    normalized["timestamp"] = int(normalized["timestamp"])
+    return normalized

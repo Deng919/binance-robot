@@ -85,6 +85,43 @@ class FakeTransport:
         raise AssertionError(f"unexpected url {url}")
 
 
+class HistoricalMetricsTransport:
+    def get_json(self, url):
+        parsed = urlparse(url)
+        query = parse_qs(parsed.query)
+        assert query["symbol"] == ["DOGEUSDT"]
+        assert query["limit"] == ["3"]
+        assert query["startTime"] == ["1000"]
+        assert query["endTime"] == ["2000"]
+        if parsed.path == "/futures/data/openInterestHist":
+            assert query["period"] == ["5m"]
+            return [
+                {"sumOpenInterest": "100", "timestamp": "1000"},
+                {"sumOpenInterest": "110", "timestamp": "1300"},
+                {"sumOpenInterest": "121", "timestamp": "1600"},
+            ]
+        if parsed.path == "/futures/data/takerlongshortRatio":
+            assert query["period"] == ["5m"]
+            return [
+                {"buySellRatio": "1.2", "timestamp": "1000"},
+                {"buySellRatio": "1.7", "timestamp": "1300"},
+                {"buySellRatio": "1.1", "timestamp": "1600"},
+            ]
+        if parsed.path == "/futures/data/globalLongShortAccountRatio":
+            assert query["period"] == ["5m"]
+            return [
+                {"longShortRatio": "1.1", "timestamp": "1000"},
+                {"longShortRatio": "1.3", "timestamp": "1300"},
+                {"longShortRatio": "1.0", "timestamp": "1600"},
+            ]
+        if parsed.path == "/fapi/v1/fundingRate":
+            return [
+                {"fundingRate": "0.0002", "fundingTime": 1000},
+                {"fundingRate": "0.0004", "fundingTime": 1500},
+            ]
+        raise AssertionError(f"unexpected url {url}")
+
+
 class BinancePublicClientTests(unittest.TestCase):
     def test_urllib_transport_retries_transient_network_errors(self):
         calls = {"count": 0}
@@ -137,6 +174,25 @@ class BinancePublicClientTests(unittest.TestCase):
         self.assertEqual(metrics["long_short_ratio"], 1.2)
         self.assertEqual(metrics["funding_rate"], 0.0003)
         self.assertAlmostEqual(metrics["oi_change"], 0.15)
+
+    def test_historical_candidate_metrics_aligns_flow_rows_by_timestamp(self):
+        client = BinancePublicClient(transport=HistoricalMetricsTransport())
+
+        rows = client.historical_candidate_metrics(
+            "DOGEUSDT",
+            period="5m",
+            limit=3,
+            start_time=1000,
+            end_time=2000,
+        )
+
+        self.assertEqual([row["timestamp"] for row in rows], [1000, 1300, 1600])
+        self.assertAlmostEqual(rows[0]["oi_change"], 0.0)
+        self.assertAlmostEqual(rows[1]["oi_change"], 0.10)
+        self.assertAlmostEqual(rows[2]["oi_change"], 0.10)
+        self.assertEqual(rows[1]["taker_buy_sell_ratio"], 1.7)
+        self.assertEqual(rows[1]["long_short_ratio"], 1.3)
+        self.assertEqual(rows[2]["funding_rate"], 0.0004)
 
     def test_order_book_parses_depth_levels(self):
         client = BinancePublicClient(transport=FakeTransport())
