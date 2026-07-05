@@ -9,6 +9,8 @@ UI 默认只绑定服务器本机地址。不要直接暴露到公网，建议�
 
 ## 1. 准备服务器
 
+服务器地区不要选美国或其他 Binance 全球站限制地区。美国机房访问 `fapi.binance.com` 和 `api.binance.com` 可能直接返回 HTTP 451，模拟盘和账户读取都会不可用。
+
 在 VPS 上执行：
 
 ```bash
@@ -142,6 +144,6 @@ sudo systemctl restart binance-bot-paper.service
 ## 注意事项
 
 - 模拟盘默认使用 `config.paper-20usdt-aggressive.yaml`。
-- 模拟盘事件日志写入 `data/paper/paper-loop-events.jsonl`。
-- 模拟盘账户状态保存到 `data/paper/paper-loop.account-state.json`。
+- 模拟盘事件日志写入 `data/paper/events.jsonl`，UI 会默认读取这个文件。
+- 模拟盘账户状态保存到 `data/paper/account-state.json`，UI 会默认读取这个文件。
 - 除非真实下单功能已经明确实现并经过检查，否则保持 `ENABLE_REAL_ORDERS=false`。
