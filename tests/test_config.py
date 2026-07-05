@@ -1,0 +1,156 @@
+import tempfile
+import unittest
+from pathlib import Path
+
+from bot.config import BotConfig, load_config
+
+
+class ConfigTests(unittest.TestCase):
+    def test_default_config_matches_aggressive_paper_profile(self):
+        cfg = BotConfig.default()
+        self.assertEqual(cfg.mode, "paper")
+        self.assertEqual(cfg.initial_equity_usdt, 10000.0)
+        self.assertEqual(cfg.symbols_exclude, ["BTCUSDT", "ETHUSDT"])
+        self.assertEqual(cfg.max_concurrent_positions, 3)
+        self.assertEqual(cfg.a_grade_risk_pct, 0.01)
+        self.assertEqual(cfg.b_grade_risk_pct, 0.006)
+        self.assertEqual(cfg.daily_max_loss_pct, 0.08)
+        self.assertEqual(cfg.max_leverage, 3.0)
+        self.assertTrue(cfg.enable_market_regime_filter)
+        self.assertTrue(cfg.enable_narrative_basket_factor)
+        self.assertTrue(cfg.enable_crowding_filter)
+        self.assertFalse(hasattr(cfg, "enable_liquidation_stream_filter"))
+        self.assertFalse(hasattr(cfg, "entry_mode_prior_high_low"))
+        self.assertEqual(cfg.market_data_interval, "5m")
+        self.assertEqual(cfg.market_data_limit, 70)
+        self.assertEqual(cfg.market_data_prefetch_limit, 80)
+        self.assertEqual(cfg.live_kline_workers, 8)
+        self.assertEqual(cfg.medium_term_interval, "4h")
+        self.assertEqual(cfg.medium_term_kline_limit, 90)
+        self.assertEqual(cfg.medium_term_candidate_limit, 20)
+        self.assertEqual(cfg.min_breakout_buffer_pct, 0.001)
+        self.assertEqual(cfg.min_stop_cost_ratio, 4.0)
+        self.assertEqual(cfg.min_direct_breakout_close_position, 0.65)
+        self.assertEqual(cfg.max_direct_breakout_wick_pct, 0.35)
+        self.assertEqual(cfg.min_direct_breakout_volume_ratio, 1.5)
+        self.assertTrue(cfg.require_strong_regime_alignment)
+        self.assertEqual(cfg.min_break_retest_grade, "A")
+        self.assertEqual(cfg.max_symbol_stopouts_per_day, 1)
+        self.assertEqual(cfg.max_order_book_spread_pct, 0.003)
+        self.assertEqual(cfg.maker_fee_pct, 0.0002)
+        self.assertEqual(cfg.taker_fee_pct, 0.0005)
+        self.assertEqual(cfg.entry_order_type, "MARKET")
+        self.assertEqual(cfg.exit_order_type, "MARKET")
+        self.assertEqual(cfg.funding_interval_hours, 8)
+        self.assertTrue(cfg.enable_live_costs)
+        self.assertTrue(cfg.enable_range_reversion_entry)
+        self.assertEqual(cfg.min_range_reversion_score, 55)
+        self.assertEqual(cfg.breakeven_activation_r, 0.0)
+        self.assertEqual(cfg.partial_take_profit_r, 0.0)
+        self.assertEqual(cfg.partial_take_profit_pct, 0.0)
+
+    def test_load_config_overrides_defaults_with_yaml_subset(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.yaml"
+            path.write_text(
+                "\n".join(
+                    [
+                        "initial_equity_usdt: 2500",
+                        "scan_interval_seconds: 30",
+                        "symbols_exclude: [BTCUSDT, ETHUSDT, BNBUSDT]",
+                        "max_leverage: 5",
+                        "market_data_interval: 15m",
+                        "market_data_limit: 96",
+                        "market_data_prefetch_limit: 150",
+                        "live_kline_workers: 4",
+                        "medium_term_interval: 1d",
+                        "medium_term_kline_limit: 120",
+                        "medium_term_candidate_limit: 12",
+                        "min_breakout_buffer_pct: 0.002",
+                        "min_stop_cost_ratio: 5",
+                        "min_direct_breakout_close_position: 0.7",
+                        "max_direct_breakout_wick_pct: 0.25",
+                        "min_direct_breakout_volume_ratio: 2",
+                        "require_strong_regime_alignment: false",
+                        "min_break_retest_grade: B",
+                        "max_symbol_stopouts_per_day: 2",
+                        "max_order_book_spread_pct: 0.0015",
+                        "maker_fee_pct: 0.0001",
+                        "fallback_spread_cost_pct: 0.0003",
+                        "fallback_slippage_pct: 0.0007",
+                        "entry_order_type: LIMIT",
+                        "exit_order_type: MARKET",
+                        "funding_interval_hours: 4",
+                        "enable_live_costs: false",
+                        "enable_range_reversion_entry: false",
+                        "min_range_reversion_score: 60",
+                        "breakeven_activation_r: 1.1",
+                        "partial_take_profit_r: 1.8",
+                        "partial_take_profit_pct: 0.4",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            cfg = load_config(path)
+
+        self.assertEqual(cfg.initial_equity_usdt, 2500.0)
+        self.assertEqual(cfg.scan_interval_seconds, 30)
+        self.assertEqual(cfg.symbols_exclude, ["BTCUSDT", "ETHUSDT", "BNBUSDT"])
+        self.assertEqual(cfg.max_leverage, 5.0)
+        self.assertEqual(cfg.market_data_interval, "15m")
+        self.assertEqual(cfg.market_data_limit, 96)
+        self.assertEqual(cfg.market_data_prefetch_limit, 150)
+        self.assertEqual(cfg.live_kline_workers, 4)
+        self.assertEqual(cfg.medium_term_interval, "1d")
+        self.assertEqual(cfg.medium_term_kline_limit, 120)
+        self.assertEqual(cfg.medium_term_candidate_limit, 12)
+        self.assertEqual(cfg.min_breakout_buffer_pct, 0.002)
+        self.assertEqual(cfg.min_stop_cost_ratio, 5.0)
+        self.assertEqual(cfg.min_direct_breakout_close_position, 0.7)
+        self.assertEqual(cfg.max_direct_breakout_wick_pct, 0.25)
+        self.assertEqual(cfg.min_direct_breakout_volume_ratio, 2.0)
+        self.assertFalse(cfg.require_strong_regime_alignment)
+        self.assertEqual(cfg.min_break_retest_grade, "B")
+        self.assertEqual(cfg.max_symbol_stopouts_per_day, 2)
+        self.assertEqual(cfg.max_order_book_spread_pct, 0.0015)
+        self.assertEqual(cfg.maker_fee_pct, 0.0001)
+        self.assertEqual(cfg.fallback_spread_cost_pct, 0.0003)
+        self.assertEqual(cfg.fallback_slippage_pct, 0.0007)
+        self.assertEqual(cfg.entry_order_type, "LIMIT")
+        self.assertEqual(cfg.exit_order_type, "MARKET")
+        self.assertEqual(cfg.funding_interval_hours, 4)
+        self.assertFalse(cfg.enable_live_costs)
+        self.assertFalse(cfg.enable_range_reversion_entry)
+        self.assertEqual(cfg.min_range_reversion_score, 60)
+        self.assertEqual(cfg.breakeven_activation_r, 1.1)
+        self.assertEqual(cfg.partial_take_profit_r, 1.8)
+        self.assertEqual(cfg.partial_take_profit_pct, 0.4)
+
+    def test_20usdt_profiles_scan_broader_symbol_universe_with_cost_guards(self):
+        conservative = load_config("config.paper-20usdt.yaml")
+        aggressive = load_config("config.paper-20usdt-aggressive.yaml")
+
+        self.assertEqual(conservative.candidate_limit, 30)
+        self.assertEqual(conservative.market_data_prefetch_limit, 80)
+        self.assertEqual(conservative.live_kline_workers, 6)
+        self.assertEqual(conservative.min_24h_quote_volume_usdt, 15_000_000.0)
+        self.assertEqual(conservative.breakeven_activation_r, 1.2)
+        self.assertEqual(conservative.partial_take_profit_r, 2.0)
+        self.assertEqual(conservative.partial_take_profit_pct, 0.5)
+        self.assertEqual(conservative.min_stop_cost_ratio, 4.0)
+        self.assertEqual(aggressive.candidate_limit, 60)
+        self.assertEqual(aggressive.market_data_prefetch_limit, 120)
+        self.assertEqual(aggressive.live_kline_workers, 8)
+        self.assertEqual(aggressive.min_24h_quote_volume_usdt, 5_000_000.0)
+        self.assertEqual(aggressive.breakeven_activation_r, 1.0)
+        self.assertEqual(aggressive.partial_take_profit_r, 1.5)
+        self.assertEqual(aggressive.partial_take_profit_pct, 0.5)
+        self.assertEqual(aggressive.min_breakout_buffer_pct, 0.001)
+        self.assertEqual(aggressive.min_stop_cost_ratio, 3.0)
+        self.assertEqual(aggressive.max_order_book_spread_pct, 0.0015)
+        self.assertEqual(aggressive.cooldown_after_stop_minutes, 240)
+        self.assertEqual(aggressive.max_symbol_stopouts_per_day, 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

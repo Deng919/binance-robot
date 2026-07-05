@@ -1,0 +1,200 @@
+import json
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from io import StringIO
+from pathlib import Path
+from unittest.mock import patch
+
+from bot.cost_model import FeeRates
+from bot.cli import main
+
+
+class CliTests(unittest.TestCase):
+    def test_report_command_prints_report_from_empty_journal(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = Path(tmp) / "events.jsonl"
+            code = main(["report", "--journal", str(journal)])
+        self.assertEqual(code, 0)
+
+    def test_dry_run_accepts_iterations_zero(self):
+        code = main(["dry-run", "--iterations", "0"])
+        self.assertEqual(code, 0)
+
+    def test_paper_loop_accepts_iterations_zero(self):
+        code = main(["paper-loop", "--iterations", "0"])
+        self.assertEqual(code, 0)
+
+    def test_paper_loop_accepts_account_state_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            account_state = Path(tmp) / "account-state.json"
+            code = main(["paper-loop", "--iterations", "0", "--account-state", str(account_state)])
+        self.assertEqual(code, 0)
+
+    def test_paper_loop_builds_live_fee_cost_model_when_credentials_exist(self):
+        class FakeCostClient:
+            def futures_commission_rate(self, symbol):
+                return FeeRates(maker=0.0001, taker=0.0003, source="live-test")
+
+        captured = {}
+
+        def fake_loop(*args, **kwargs):
+            captured["cost_model"] = kwargs["cost_model"]
+            return {"candidates": 0, "signals": 0, "opened": 0, "closed": 0, "loop_errors": 0}
+
+        with patch("bot.cli.load_binance_credentials", return_value=object()):
+            with patch("bot.cli.BinanceSignedClient", return_value=FakeCostClient()):
+                with patch("bot.cli.run_paper_strategy_loop", side_effect=fake_loop):
+                    code = main(["paper-loop", "--iterations", "0"])
+
+        fill = captured["cost_model"].estimate_fill("BTCUSDT", "BUY", 1.0, 100.0, order_type="LIMIT")
+        self.assertEqual(code, 0)
+        self.assertEqual(fill.fee_rate, 0.0001)
+
+    def test_replay_strategy_command_writes_closed_trade(self):
+        replay_data = {
+            "market_regime": "STRONG",
+            "tickers": [
+                {
+                    "symbol": "DOGEUSDT",
+                    "last_price": 111.0,
+                    "quote_volume_24h": 80_000_000,
+                    "price_change_pct_24h": 0.18,
+                }
+            ],
+            "filters": {"DOGEUSDT": {"min_qty": 1, "step_size": 1, "min_notional": 5}},
+            "candles": {"DOGEUSDT": self._breakout_replay_candles()},
+            "metrics": {
+                "DOGEUSDT": {
+                    "oi_change": 0.03,
+                    "taker_buy_sell_ratio": 1.8,
+                    "funding_rate": 0.0001,
+                    "long_short_ratio": 1.2,
+                    "is_basket_leader": True,
+                }
+            },
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            replay_path = Path(tmp) / "replay.json"
+            journal_path = Path(tmp) / "strategy-events.jsonl"
+            replay_path.write_text(json.dumps(replay_data), encoding="utf-8")
+
+            code = main(["replay-strategy", "--input", str(replay_path), "--journal", str(journal_path)])
+
+            rows = [json.loads(line) for line in journal_path.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(code, 0)
+        self.assertIn("closed_trade", [row["type"] for row in rows])
+
+    def test_parameter_scan_command_outputs_ranked_results(self):
+        replay_data = {
+            "market_regime": "STRONG",
+            "tickers": [
+                {
+                    "symbol": "DOGEUSDT",
+                    "last_price": 111.0,
+                    "quote_volume_24h": 80_000_000,
+                    "price_change_pct_24h": 0.18,
+                }
+            ],
+            "filters": {"DOGEUSDT": {"min_qty": 1, "step_size": 1, "min_notional": 5}},
+            "candles": {"DOGEUSDT": self._breakout_replay_candles()},
+            "metrics": {
+                "DOGEUSDT": {
+                    "oi_change": 0.03,
+                    "taker_buy_sell_ratio": 1.8,
+                    "funding_rate": 0.0001,
+                    "long_short_ratio": 1.2,
+                    "is_basket_leader": True,
+                }
+            },
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            replay_path = Path(tmp) / "replay.json"
+            replay_path.write_text(json.dumps(replay_data), encoding="utf-8")
+            output = StringIO()
+
+            with redirect_stdout(output):
+                code = main(["parameter-scan", "--input", str(replay_path), "--min-entry-scores", "45,70", "--directions", "LONG"])
+
+        rows = json.loads(output.getvalue())
+        self.assertEqual(code, 0)
+        self.assertGreaterEqual(len(rows), 2)
+        self.assertIn("report", rows[0])
+        self.assertIn("min_entry_score", rows[0]["config"])
+
+    def test_medium_term_command_prints_replay_analysis(self):
+        replay_data = {
+            "tickers": [
+                {
+                    "symbol": "ALPHAUSDT",
+                    "last_price": 190.0,
+                    "quote_volume_24h": 90_000_000,
+                    "price_change_pct_24h": 0.12,
+                }
+            ],
+            "filters": {"ALPHAUSDT": {"min_qty": 1, "step_size": 1, "min_notional": 5}},
+            "candles": {
+                "ALPHAUSDT": [
+                    [i, 100.0 + i, 102.0 + i, 99.0 + i, 100.0 + i, 1000.0 + i]
+                    for i in range(90)
+                ]
+            },
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            replay_path = Path(tmp) / "medium-replay.json"
+            replay_path.write_text(json.dumps(replay_data), encoding="utf-8")
+            output = StringIO()
+
+            with redirect_stdout(output):
+                code = main(["medium-term", "--input", str(replay_path)])
+
+        rows = json.loads(output.getvalue())
+        self.assertEqual(code, 0)
+        self.assertEqual(rows[0]["symbol"], "ALPHAUSDT")
+        self.assertEqual(rows[0]["action"], "FAVORABLE")
+
+    def test_account_command_prints_read_only_summary(self):
+        class FakeAccountClient:
+            def account_information(self):
+                return {
+                    "totalWalletBalance": "25.0",
+                    "totalUnrealizedProfit": "0.5",
+                    "availableBalance": "20.0",
+                    "assets": [{"asset": "USDT", "walletBalance": "25.0", "unrealizedProfit": "0.5"}],
+                    "positions": [{"symbol": "DOGEUSDT", "positionAmt": "10", "entryPrice": "0.2"}],
+                }
+
+            def spot_account_information(self):
+                return {
+                    "balances": [
+                        {"asset": "USDT", "free": "5.0", "locked": "1.0"},
+                        {"asset": "BNB", "free": "0", "locked": "0"},
+                    ]
+                }
+
+        output = StringIO()
+        with patch("bot.cli.load_binance_credentials", return_value=object()):
+            with patch("bot.cli.BinanceSignedClient", return_value=FakeAccountClient()):
+                with redirect_stdout(output):
+                    code = main(["account"])
+
+        payload = json.loads(output.getvalue())
+        self.assertEqual(code, 0)
+        self.assertEqual(payload["mode"], "read_only")
+        self.assertEqual(payload["account"]["futures"]["total_wallet_balance"], "25.0")
+        self.assertEqual(payload["account"]["spot"]["total_usdt_balance"], "6")
+        self.assertEqual(payload["account"]["total_wallet_balance"], "25.0")
+        self.assertNotIn("secret", output.getvalue().lower())
+
+    @staticmethod
+    def _breakout_replay_candles():
+        rows = []
+        for i in range(70):
+            rows.append([i, 100.0, 101.0, 99.0, 100.0, 100.0])
+        rows.append([70, 100.0, 112.0, 99.0, 111.0, 1000.0])
+        rows.append([71, 111.0, 116.0, 110.0, 115.0, 900.0])
+        return rows
+
+
+if __name__ == "__main__":
+    unittest.main()

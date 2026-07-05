@@ -1,0 +1,215 @@
+import unittest
+from dataclasses import replace
+
+from bot.config import BotConfig
+from bot.cost_model import CostModel, FeeRates
+from bot.models import Position, SymbolFilter, TradeSignal, ScoreBreakdown
+from bot.paper_broker import PaperBroker
+from bot.risk import RiskManager
+
+
+class RiskBrokerTests(unittest.TestCase):
+    def test_position_size_respects_a_grade_risk_and_symbol_filter(self):
+        cfg = BotConfig.default()
+        risk = RiskManager(cfg)
+        filt = SymbolFilter("DOGEUSDT", min_qty=1, step_size=1, min_notional=5)
+        signal = TradeSignal("DOGEUSDT", "LONG", ScoreBreakdown(85, "A"), "DIRECT_BREAKOUT", 0.2, 0.18)
+        qty = risk.size_position(equity=10000, signal=signal, symbol_filter=filt)
+        self.assertEqual(qty, 5000.0)
+
+    def test_daily_loss_circuit_breaker_blocks_entries(self):
+        cfg = BotConfig.default()
+        risk = RiskManager(cfg)
+        self.assertTrue(risk.can_open_new_position(equity=10000, open_positions=[]))
+        risk.mark_realized_pnl(-801)
+        self.assertFalse(risk.can_open_new_position(equity=9199, open_positions=[]))
+
+    def test_daily_loss_state_resets_when_day_bucket_changes(self):
+        cfg = BotConfig.default()
+        risk = RiskManager(cfg)
+        self.assertTrue(risk.can_open_new_position(equity=10000, open_positions=[], day_bucket=10))
+        risk.mark_realized_pnl(-801)
+        self.assertFalse(risk.can_open_new_position(equity=9199, open_positions=[], day_bucket=10))
+
+        self.assertTrue(risk.can_open_new_position(equity=9199, open_positions=[], day_bucket=11))
+        self.assertEqual(risk.realized_pnl_today, 0.0)
+        self.assertEqual(risk.consecutive_losses, 0)
+        self.assertEqual(risk.start_of_day_equity, 9199)
+
+    def test_paper_broker_opens_and_closes_with_fee(self):
+        cfg = BotConfig.default()
+        broker = PaperBroker(cfg)
+        position = broker.open_position("DOGEUSDT", "LONG", quantity=1000, price=0.2, stop_price=0.18, grade="A", entry_mode="DIRECT_BREAKOUT", timestamp=1)
+        trade = broker.close_position(position.symbol, price=0.22, reason="MANUAL", timestamp=2)
+        self.assertGreater(trade.net_pnl, 0)
+        self.assertGreater(trade.fees, 0)
+        self.assertAlmostEqual(broker.cash, cfg.initial_equity_usdt + trade.net_pnl)
+        self.assertEqual(len(broker.positions), 0)
+
+    def test_paper_broker_records_execution_drag_and_funding_costs(self):
+        cfg = BotConfig.default()
+        cost_model = CostModel(
+            FeeRates(maker=0.0002, taker=0.0005),
+            fallback_spread_cost_pct=0.001,
+            fallback_slippage_pct=0.002,
+            funding_interval_hours=8,
+        )
+        broker = PaperBroker(cfg, cost_model=cost_model)
+
+        position = broker.open_position(
+            "BTCUSDT",
+            "LONG",
+            quantity=10,
+            price=100,
+            stop_price=95,
+            grade="A",
+            entry_mode="DIRECT_BREAKOUT",
+            timestamp=0,
+            funding_rate=0.0001,
+        )
+        trade = broker.close_position(
+            position.symbol,
+            price=110,
+            reason="MANUAL",
+            timestamp=16 * 60 * 60 * 1000,
+        )
+
+        self.assertAlmostEqual(position.entry_price, 100.3)
+        self.assertAlmostEqual(trade.entry_fee, 0.5015)
+        self.assertAlmostEqual(trade.exit_fee, 0.54835)
+        self.assertAlmostEqual(trade.fees, 1.04985)
+        self.assertAlmostEqual(trade.spread_cost, 2.1)
+        self.assertAlmostEqual(trade.slippage_cost, 4.2)
+        self.assertAlmostEqual(trade.funding_cost, 0.22)
+        self.assertAlmostEqual(trade.gross_pnl, 100.0)
+        self.assertAlmostEqual(trade.total_cost, 7.56985)
+        self.assertAlmostEqual(trade.net_pnl, 92.43015)
+        self.assertAlmostEqual(broker.cash, cfg.initial_equity_usdt + trade.net_pnl)
+
+    def test_paper_broker_rejects_duplicate_symbol_position(self):
+        cfg = BotConfig.default()
+        broker = PaperBroker(cfg)
+        broker.open_position("DOGEUSDT", "LONG", quantity=1000, price=0.2, stop_price=0.18, grade="A", entry_mode="DIRECT_BREAKOUT", timestamp=1)
+        with self.assertRaises(ValueError):
+            broker.open_position("DOGEUSDT", "LONG", quantity=500, price=0.21, stop_price=0.19, grade="A", entry_mode="DIRECT_BREAKOUT", timestamp=2)
+
+    def test_paper_broker_validates_open_position_inputs(self):
+        cfg = BotConfig.default()
+        broker = PaperBroker(cfg)
+        invalid_cases = [
+            {"direction": "SIDEWAYS", "quantity": 1000, "price": 0.2, "stop_price": 0.18},
+            {"direction": "LONG", "quantity": 0, "price": 0.2, "stop_price": 0.18},
+            {"direction": "LONG", "quantity": -1, "price": 0.2, "stop_price": 0.18},
+            {"direction": "LONG", "quantity": 1000, "price": 0, "stop_price": 0.18},
+            {"direction": "LONG", "quantity": 1000, "price": -0.2, "stop_price": 0.18},
+            {"direction": "LONG", "quantity": 1000, "price": 0.2, "stop_price": 0},
+            {"direction": "LONG", "quantity": 1000, "price": 0.2, "stop_price": -0.18},
+        ]
+        for kwargs in invalid_cases:
+            with self.subTest(kwargs=kwargs):
+                with self.assertRaises(ValueError):
+                    broker.open_position("DOGEUSDT", grade="A", entry_mode="DIRECT_BREAKOUT", timestamp=1, **kwargs)
+
+    def test_paper_broker_rejects_close_without_position(self):
+        cfg = BotConfig.default()
+        broker = PaperBroker(cfg)
+        with self.assertRaises(ValueError):
+            broker.close_position("DOGEUSDT", price=0.22, reason="MANUAL", timestamp=2)
+
+    def test_paper_broker_rejects_non_positive_close_price_and_keeps_position(self):
+        cfg = BotConfig.default()
+        broker = PaperBroker(cfg)
+        broker.open_position("DOGEUSDT", "LONG", quantity=1000, price=0.2, stop_price=0.18, grade="A", entry_mode="DIRECT_BREAKOUT", timestamp=1)
+        for price in (0, -0.01):
+            with self.subTest(price=price):
+                with self.assertRaises(ValueError):
+                    broker.close_position("DOGEUSDT", price=price, reason="MANUAL", timestamp=2)
+                self.assertIn("DOGEUSDT", broker.positions)
+                self.assertEqual(len(broker.positions), 1)
+
+    def test_paper_broker_short_profit_path_includes_fees(self):
+        cfg = BotConfig.default()
+        broker = PaperBroker(cfg)
+        position = broker.open_position("DOGEUSDT", "SHORT", quantity=1000, price=0.2, stop_price=0.22, grade="A", entry_mode="DIRECT_BREAKOUT", timestamp=1)
+        trade = broker.close_position(position.symbol, price=0.18, reason="MANUAL", timestamp=2)
+        self.assertGreater(trade.net_pnl, 0)
+        self.assertGreater(trade.fees, 0)
+        self.assertAlmostEqual(broker.cash, cfg.initial_equity_usdt + trade.net_pnl)
+        self.assertEqual(len(broker.positions), 0)
+
+    def test_mark_to_market_equity_includes_unrealized_pnl(self):
+        cfg = BotConfig.default()
+        broker = PaperBroker(cfg)
+        broker.open_position("DOGEUSDT", "LONG", quantity=1000, price=0.2, stop_price=0.18, grade="A", entry_mode="DIRECT_BREAKOUT", timestamp=1)
+
+        marked_equity = broker.mark_to_market_equity({"DOGEUSDT": 0.25})
+
+        self.assertGreater(marked_equity, broker.cash)
+        self.assertAlmostEqual(marked_equity, broker.cash + (0.25 - broker.positions["DOGEUSDT"].entry_price) * 1000)
+
+    def test_size_position_defensively_returns_zero_for_invalid_inputs(self):
+        base_cfg = BotConfig.default()
+        filt = SymbolFilter("DOGEUSDT", min_qty=1, step_size=1, min_notional=5)
+        cases = [
+            (base_cfg, 0, TradeSignal("DOGEUSDT", "LONG", ScoreBreakdown(85, "A"), "DIRECT_BREAKOUT", 0.2, 0.18)),
+            (base_cfg, -1, TradeSignal("DOGEUSDT", "LONG", ScoreBreakdown(85, "A"), "DIRECT_BREAKOUT", 0.2, 0.18)),
+            (base_cfg, 10000, TradeSignal("DOGEUSDT", "LONG", ScoreBreakdown(85, "A"), "DIRECT_BREAKOUT", 0, 0.18)),
+            (base_cfg, 10000, TradeSignal("DOGEUSDT", "LONG", ScoreBreakdown(85, "A"), "DIRECT_BREAKOUT", -0.2, 0.18)),
+            (replace(base_cfg, max_leverage=0), 10000, TradeSignal("DOGEUSDT", "LONG", ScoreBreakdown(85, "A"), "DIRECT_BREAKOUT", 0.2, 0.18)),
+            (replace(base_cfg, a_grade_risk_pct=0), 10000, TradeSignal("DOGEUSDT", "LONG", ScoreBreakdown(85, "A"), "DIRECT_BREAKOUT", 0.2, 0.18)),
+            (replace(base_cfg, b_grade_risk_pct=0), 10000, TradeSignal("DOGEUSDT", "LONG", ScoreBreakdown(75, "B"), "DIRECT_BREAKOUT", 0.2, 0.18)),
+        ]
+        for cfg, equity, signal in cases:
+            with self.subTest(cfg=cfg, equity=equity, signal=signal):
+                self.assertEqual(RiskManager(cfg).size_position(equity=equity, signal=signal, symbol_filter=filt), 0.0)
+
+    def test_size_position_returns_zero_when_min_notional_not_met(self):
+        cfg = BotConfig.default()
+        risk = RiskManager(cfg)
+        filt = SymbolFilter("DOGEUSDT", min_qty=1, step_size=1, min_notional=1000)
+        signal = TradeSignal("DOGEUSDT", "LONG", ScoreBreakdown(85, "A"), "DIRECT_BREAKOUT", 0.2, 0.18)
+        self.assertEqual(risk.size_position(equity=100, signal=signal, symbol_filter=filt), 0.0)
+
+    def test_size_position_step_rounding_does_not_exceed_risk_budget(self):
+        cfg = BotConfig.default()
+        risk = RiskManager(cfg)
+        filt = SymbolFilter("DOGEUSDT", min_qty=1, step_size=1, min_notional=5)
+        signal = TradeSignal("DOGEUSDT", "LONG", ScoreBreakdown(85, "A"), "DIRECT_BREAKOUT", 10.0, 9.004)
+        qty = risk.size_position(equity=10000, signal=signal, symbol_filter=filt)
+        self.assertEqual(qty, 100.0)
+        self.assertLessEqual(qty * abs(signal.entry_price - signal.stop_price), 10000 * cfg.a_grade_risk_pct)
+
+    def test_size_position_respects_max_leverage_after_rounding(self):
+        cfg = replace(BotConfig.default(), max_leverage=0.1)
+        risk = RiskManager(cfg)
+        filt = SymbolFilter("DOGEUSDT", min_qty=1, step_size=1, min_notional=5)
+        signal = TradeSignal("DOGEUSDT", "LONG", ScoreBreakdown(85, "A"), "DIRECT_BREAKOUT", 10.0, 9.9)
+        qty = risk.size_position(equity=1000, signal=signal, symbol_filter=filt)
+        self.assertEqual(qty, 10.0)
+        self.assertLessEqual(qty * signal.entry_price, 1000 * cfg.max_leverage)
+
+    def test_size_position_respects_existing_notional_exposure(self):
+        cfg = replace(BotConfig.default(), max_leverage=1.0)
+        risk = RiskManager(cfg)
+        filt = SymbolFilter("SOLUSDT", min_qty=1, step_size=1, min_notional=5)
+        open_position = Position("DOGEUSDT", "LONG", 90.0, 10.0, 9.0, 1, "A", "DIRECT_BREAKOUT", 10.0, 10.0)
+        signal = TradeSignal("SOLUSDT", "LONG", ScoreBreakdown(85, "A"), "DIRECT_BREAKOUT", 10.0, 9.0)
+
+        qty = risk.size_position(equity=1000, signal=signal, symbol_filter=filt, open_positions=[open_position])
+
+        self.assertEqual(qty, 10.0)
+
+    def test_paper_broker_can_close_partial_position(self):
+        cfg = BotConfig.default()
+        broker = PaperBroker(cfg)
+        broker.open_position("DOGEUSDT", "LONG", quantity=10, price=100, stop_price=95, grade="A", entry_mode="DIRECT_BREAKOUT", timestamp=1)
+
+        trade = broker.close_position("DOGEUSDT", price=105, reason="TAKE_PROFIT", timestamp=2, quantity=4)
+
+        self.assertEqual(trade.quantity, 4)
+        self.assertIn("DOGEUSDT", broker.positions)
+        self.assertEqual(broker.positions["DOGEUSDT"].quantity, 6)
+
+
+if __name__ == "__main__":
+    unittest.main()

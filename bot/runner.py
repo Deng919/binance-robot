@@ -1,0 +1,1000 @@
+from __future__ import annotations
+
+import json
+import time
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict, fields, replace
+from pathlib import Path
+from typing import Any, Callable
+
+from bot.account_state import build_account_snapshot, load_account_snapshot, save_account_snapshot
+from bot.config import BotConfig
+from bot.cost_model import CostModel
+from bot.entry_modes import (
+    break_retest_long,
+    break_retest_short,
+    direct_breakout_long,
+    direct_breakout_short,
+    range_reversion_long,
+    range_reversion_short,
+)
+from bot.indicators import atr
+from bot.journal import JsonlJournal
+from bot.market_data import load_live_market
+from bot.market_data import tradable_symbols
+from bot.market_regime import classify_market_regime
+from bot.medium_term import rank_medium_term_candidates
+from bot.models import Candle, Candidate, Direction, MarketSnapshot, Position, SymbolFilter, TradeSignal
+from bot.narrative_basket import mark_basket_leaders
+from bot.paper_broker import PaperBroker
+from bot.risk import RiskManager
+from bot.scanner import build_candidates
+from bot.scoring import score_candidate
+from bot.strategy import signal_reject_reason
+
+
+def run_dry_scan(cfg: BotConfig, client: Any, journal: JsonlJournal, iterations: int) -> int:
+    total = 0
+    for _ in range(iterations):
+        filters, tickers, candles_by_symbol = load_live_market(cfg, client)
+        candidates = build_candidates(cfg, filters, tickers, candles_by_symbol)
+        for candidate in candidates:
+            journal.write_event(
+                "candidate",
+                {
+                    "symbol": candidate.symbol,
+                    "change_5m": candidate.change_5m,
+                    "change_15m": candidate.change_15m,
+                    "volume_ratio_5m": candidate.volume_ratio_5m,
+                    "quote_volume_24h": candidate.quote_volume_24h,
+                },
+            )
+        total += len(candidates)
+    return total
+
+
+def run_replay_file(cfg: BotConfig, path: str | Path, journal: JsonlJournal) -> int:
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    filters, tickers, candles_by_symbol = _parse_replay_market_data(data)
+    candidates = build_candidates(cfg, filters, tickers, candles_by_symbol)
+    for candidate in candidates:
+        journal.write_event("candidate", _candidate_event(candidate))
+    return len(candidates)
+
+
+def run_replay_strategy_file(
+    cfg: BotConfig,
+    path: str | Path,
+    journal: JsonlJournal,
+    direction: Direction | str = "LONG",
+) -> int:
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    filters, tickers, full_candles_by_symbol = _parse_replay_market_data(data)
+    broker = PaperBroker(cfg)
+    risk = RiskManager(cfg)
+    closed_count = 0
+    max_steps = max((len(candles) for candles in full_candles_by_symbol.values()), default=0)
+    market_regime_override = data.get("market_regime")
+
+    for step in range(2, max_steps):
+        visible_candles_by_symbol = {
+            symbol: candles[: step + 1]
+            for symbol, candles in full_candles_by_symbol.items()
+            if len(candles) > step
+        }
+        risk.ensure_day(_latest_day_bucket(visible_candles_by_symbol), broker.mark_to_market_equity(_latest_mark_prices(visible_candles_by_symbol)))
+        closed, closed_symbols, _ = _update_open_positions(cfg, broker, risk, journal, visible_candles_by_symbol, client=None)
+        closed_count += closed
+
+        signal_candles_by_symbol = _closed_signal_candles_by_symbol(visible_candles_by_symbol)
+        candidates = build_candidates(cfg, filters, tickers, signal_candles_by_symbol)
+        candidates = _apply_candidate_metrics(candidates, data.get("metrics", {}))
+        market_regime = market_regime_override or _infer_candidate_regime(
+            candidates,
+            btc_candles=signal_candles_by_symbol.get("BTCUSDT"),
+            eth_candles=signal_candles_by_symbol.get("ETHUSDT"),
+        )
+        journal.write_event(
+            "market_state",
+            {
+                "market_regime": market_regime,
+                "candidate_count": len(candidates),
+                "direction": direction,
+            },
+        )
+        risk_equity = broker.mark_to_market_equity(_latest_mark_prices(visible_candles_by_symbol))
+
+        for candidate in candidates:
+            if candidate.symbol in broker.positions or candidate.symbol in closed_symbols:
+                continue
+            candles = signal_candles_by_symbol.get(candidate.symbol, [])
+            symbol_filter = filters.get(candidate.symbol)
+            if symbol_filter is None or not candles:
+                continue
+            journal.write_event("candidate", _candidate_event(candidate))
+            signal = _first_tradeable_signal(cfg, candidate, candles, direction, market_regime)
+            journal.write_event("signal", asdict(signal))
+            reject_reason = signal_reject_reason(cfg, signal, market_regime)
+            if reject_reason is not None:
+                journal.write_event("signal_reject", _signal_reject_event(signal, market_regime, reject_reason))
+                continue
+            if not risk.can_open_new_position(risk_equity, list(broker.positions.values()), day_bucket=risk.day_bucket):
+                journal.write_event("risk_reject", {"symbol": candidate.symbol, "reason": "risk_circuit_or_position_limit"})
+                continue
+            quantity = risk.size_position(risk_equity, signal, symbol_filter, open_positions=list(broker.positions.values()))
+            if quantity <= 0:
+                journal.write_event("risk_reject", {"symbol": candidate.symbol, "reason": "position_size_zero"})
+                continue
+            cost_reject = _cost_risk_reject(cfg, broker.cost_model, signal, quantity, order_book=None)
+            if cost_reject is not None:
+                journal.write_event("risk_reject", cost_reject)
+                continue
+            position = broker.open_position(
+                signal.symbol,
+                signal.direction,
+                quantity=quantity,
+                price=signal.entry_price,
+                stop_price=signal.stop_price,
+                grade=signal.score.grade,
+                entry_mode=signal.entry_mode,
+                timestamp=candles[-1].open_time,
+                funding_rate=candidate.funding_rate,
+            )
+            journal.write_event("open_position", asdict(position))
+
+    for symbol, position in list(broker.positions.items()):
+        candles = full_candles_by_symbol.get(symbol, [])
+        if not candles:
+            continue
+        latest = candles[-1]
+        trade = broker.close_position(symbol, price=latest.close, reason="MANUAL", timestamp=latest.open_time)
+        risk.mark_realized_pnl(trade.net_pnl)
+        journal.write_event("closed_trade", asdict(trade))
+        closed_count += 1
+
+    return closed_count
+
+
+def run_medium_term_scan(cfg: BotConfig, client: Any) -> list[dict[str, Any]]:
+    filters = client.exchange_filters()
+    tickers = client.tickers_24h()
+    symbols = tradable_symbols(cfg, filters, tickers, limit=cfg.medium_term_candidate_limit)
+    candles_by_symbol = {
+        symbol: client.klines(symbol, cfg.medium_term_interval, cfg.medium_term_kline_limit)
+        for symbol in symbols
+    }
+    rows = rank_medium_term_candidates(cfg, filters, tickers, candles_by_symbol)
+    return [asdict(row) for row in rows]
+
+
+def run_medium_term_replay_file(cfg: BotConfig, path: str | Path) -> list[dict[str, Any]]:
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    filters, tickers, candles_by_symbol = _parse_replay_market_data(data)
+    rows = rank_medium_term_candidates(cfg, filters, tickers, candles_by_symbol)
+    return [asdict(row) for row in rows]
+
+
+def run_paper_strategy_loop(
+    cfg: BotConfig,
+    client: Any,
+    journal: JsonlJournal,
+    iterations: int,
+    direction: Direction | str = "LONG",
+    sleep_fn: Callable[[float], None] | None = None,
+    account_state_path: str | Path | None = None,
+    cost_model: CostModel | None = None,
+) -> dict[str, int]:
+    broker = PaperBroker(cfg, cost_model=cost_model)
+    risk = RiskManager(cfg)
+    cooldown_until_by_symbol: dict[str, int] = {}
+    stopout_count_by_symbol_day: dict[tuple[str, int], int] = {}
+    _restore_loop_account_state(account_state_path, broker, risk, stopout_count_by_symbol_day)
+    summary = {"candidates": 0, "signals": 0, "opened": 0, "closed": 0, "loop_errors": 0}
+    sleep = sleep_fn or time.sleep
+
+    for iteration_index in range(max(0, iterations)):
+        try:
+            filters, tickers, candles_by_symbol = load_live_market(cfg, client)
+        except Exception as exc:
+            journal.write_event(
+                "loop_error",
+                {"iteration": iteration_index + 1, "error_type": type(exc).__name__, "message": str(exc)},
+            )
+            summary["loop_errors"] += 1
+            _save_loop_account_state(cfg, broker, risk, candles_by_symbol={}, account_state_path=account_state_path, stopout_counts=stopout_count_by_symbol_day)
+            if iteration_index < iterations - 1:
+                sleep(float(cfg.scan_interval_seconds))
+            continue
+        for symbol in broker.positions:
+            if symbol not in candles_by_symbol:
+                candles_by_symbol[symbol] = client.klines(symbol, cfg.market_data_interval, cfg.market_data_limit)
+
+        risk_day = _current_day_bucket()
+        risk.ensure_day(risk_day, broker.mark_to_market_equity(_latest_mark_prices(candles_by_symbol)))
+        _drop_old_stopout_counts(stopout_count_by_symbol_day, risk_day)
+        closed_count, closed_symbols, stopped_symbols = _update_open_positions(cfg, broker, risk, journal, candles_by_symbol, client)
+        summary["closed"] += closed_count
+        current_stopout_day = risk.day_bucket if risk.day_bucket is not None else _current_day_bucket()
+        for symbol, closed_at in stopped_symbols.items():
+            cooldown_until_by_symbol[symbol] = closed_at + cfg.cooldown_after_stop_minutes * 60_000
+            day_bucket = current_stopout_day
+            stopout_key = (symbol, day_bucket)
+            stopout_count_by_symbol_day[stopout_key] = stopout_count_by_symbol_day.get(stopout_key, 0) + 1
+        _save_loop_account_state(cfg, broker, risk, candles_by_symbol, account_state_path, stopout_count_by_symbol_day)
+
+        signal_candles_by_symbol = _closed_signal_candles_by_symbol(candles_by_symbol)
+        candidates = build_candidates(cfg, filters, tickers, signal_candles_by_symbol)
+        candidates = _enrich_live_candidates(cfg, client, candidates)
+        market_regime = _infer_live_market_regime(cfg, client, candidates, signal_candles_by_symbol, tickers)
+        journal.write_event(
+            "market_state",
+            {
+                "market_regime": market_regime,
+                "candidate_count": len(candidates),
+                "direction": direction,
+            },
+        )
+        risk_equity = broker.mark_to_market_equity(_latest_mark_prices(candles_by_symbol))
+        for candidate in candidates:
+            if candidate.symbol in broker.positions or candidate.symbol in closed_symbols:
+                continue
+            candles = signal_candles_by_symbol.get(candidate.symbol, [])
+            symbol_filter = filters.get(candidate.symbol)
+            if symbol_filter is None or not candles:
+                continue
+            cooldown_until = cooldown_until_by_symbol.get(candidate.symbol, 0)
+            if candles[-1].open_time < cooldown_until:
+                journal.write_event(
+                    "risk_reject",
+                    {
+                        "symbol": candidate.symbol,
+                        "reason": "symbol_cooldown",
+                        "cooldown_until": cooldown_until,
+                    },
+                )
+                continue
+            max_daily_stopouts = max(0, int(getattr(cfg, "max_symbol_stopouts_per_day", 0)))
+            day_bucket = risk.day_bucket if risk.day_bucket is not None else _current_day_bucket()
+            daily_stopouts = stopout_count_by_symbol_day.get((candidate.symbol, day_bucket), 0)
+            if max_daily_stopouts > 0 and daily_stopouts >= max_daily_stopouts:
+                journal.write_event(
+                    "risk_reject",
+                    {
+                        "symbol": candidate.symbol,
+                        "reason": "symbol_daily_stopout_limit",
+                        "day_bucket": day_bucket,
+                        "stopouts": daily_stopouts,
+                        "max_symbol_stopouts_per_day": max_daily_stopouts,
+                    },
+                )
+                continue
+            journal.write_event("candidate", _candidate_event(candidate))
+            summary["candidates"] += 1
+            signal = _first_tradeable_signal(cfg, candidate, candles, direction, market_regime)
+            journal.write_event("signal", asdict(signal))
+            summary["signals"] += 1
+            reject_reason = signal_reject_reason(cfg, signal, market_regime)
+            if reject_reason is not None:
+                journal.write_event("signal_reject", _signal_reject_event(signal, market_regime, reject_reason))
+                continue
+            if not risk.can_open_new_position(risk_equity, list(broker.positions.values()), day_bucket=risk.day_bucket):
+                journal.write_event("risk_reject", {"symbol": candidate.symbol, "reason": "risk_circuit_or_position_limit"})
+                continue
+            quantity = risk.size_position(risk_equity, signal, symbol_filter, open_positions=list(broker.positions.values()))
+            if quantity <= 0:
+                journal.write_event("risk_reject", {"symbol": candidate.symbol, "reason": "position_size_zero"})
+                continue
+            entry_order_book = _safe_order_book(client, candidate.symbol)
+            cost_reject = _cost_risk_reject(cfg, broker.cost_model, signal, quantity, order_book=entry_order_book)
+            if cost_reject is not None:
+                journal.write_event("risk_reject", cost_reject)
+                continue
+            position = broker.open_position(
+                signal.symbol,
+                signal.direction,
+                quantity=quantity,
+                price=signal.entry_price,
+                stop_price=signal.stop_price,
+                grade=signal.score.grade,
+                entry_mode=signal.entry_mode,
+                timestamp=candles[-1].open_time,
+                funding_rate=candidate.funding_rate,
+                order_book=entry_order_book,
+            )
+            journal.write_event("open_position", asdict(position))
+            summary["opened"] += 1
+            _save_loop_account_state(cfg, broker, risk, candles_by_symbol, account_state_path, stopout_count_by_symbol_day)
+
+        _save_loop_account_state(cfg, broker, risk, candles_by_symbol, account_state_path, stopout_count_by_symbol_day)
+        if iteration_index < iterations - 1:
+            sleep(float(cfg.scan_interval_seconds))
+
+    return summary
+
+
+def _load_live_market(
+    cfg: BotConfig,
+    client: Any,
+) -> tuple[dict[str, SymbolFilter], list[MarketSnapshot], dict[str, list[Candle]]]:
+    return load_live_market(cfg, client)
+
+
+def _parse_replay_market_data(
+    data: dict[str, Any],
+) -> tuple[dict[str, SymbolFilter], list[MarketSnapshot], dict[str, list[Candle]]]:
+    filters = {
+        symbol: SymbolFilter(
+            symbol=symbol,
+            min_qty=float(values["min_qty"]),
+            step_size=float(values["step_size"]),
+            min_notional=float(values["min_notional"]),
+        )
+        for symbol, values in data["filters"].items()
+    }
+    tickers = [
+        MarketSnapshot(
+            symbol=row["symbol"],
+            last_price=float(row["last_price"]),
+            quote_volume_24h=float(row["quote_volume_24h"]),
+            price_change_pct_24h=float(row["price_change_pct_24h"]),
+        )
+        for row in data["tickers"]
+    ]
+    candles_by_symbol = {
+        symbol: [
+            Candle(int(row[0]), float(row[1]), float(row[2]), float(row[3]), float(row[4]), float(row[5]))
+            for row in rows
+        ]
+        for symbol, rows in data["candles"].items()
+    }
+    return filters, tickers, candles_by_symbol
+
+
+def _candidate_event(candidate: Candidate) -> dict[str, Any]:
+    return {
+        "symbol": candidate.symbol,
+        "change_5m": candidate.change_5m,
+        "change_15m": candidate.change_15m,
+        "volume_ratio_5m": candidate.volume_ratio_5m,
+        "quote_volume_24h": candidate.quote_volume_24h,
+    }
+
+
+def _signal_reject_event(signal: TradeSignal, market_regime: str | None, reason: str) -> dict[str, Any]:
+    return {
+        "symbol": signal.symbol,
+        "reason": reason,
+        "entry_mode": signal.entry_mode,
+        "grade": signal.score.grade,
+        "score": signal.score.total,
+        "market_regime": market_regime,
+    }
+
+
+def _apply_candidate_metrics(candidates: list[Candidate], metrics_by_symbol: Any) -> list[Candidate]:
+    if not isinstance(metrics_by_symbol, dict):
+        return candidates
+    candidate_fields = {field.name for field in fields(Candidate)}
+    enriched: list[Candidate] = []
+    for candidate in candidates:
+        raw_metrics = metrics_by_symbol.get(candidate.symbol, {})
+        if not isinstance(raw_metrics, dict):
+            enriched.append(candidate)
+            continue
+        allowed_metrics = {key: value for key, value in raw_metrics.items() if key in candidate_fields and key != "symbol"}
+        enriched.append(replace(candidate, **allowed_metrics))
+    return enriched
+
+
+def _enrich_live_candidates(cfg: BotConfig, client: Any, candidates: list[Candidate]) -> list[Candidate]:
+    enriched = mark_basket_leaders(candidates) if cfg.enable_narrative_basket_factor else list(candidates)
+    if not enriched:
+        return enriched
+    metrics_by_symbol: dict[str, Any] = {}
+    max_workers = min(8, len(enriched))
+    with ThreadPoolExecutor(max_workers=max_workers) as executor:
+        results = executor.map(lambda candidate: (candidate.symbol, _live_candidate_metrics(client, candidate.symbol)), enriched)
+        for symbol, metrics in results:
+            if metrics:
+                metrics_by_symbol[symbol] = metrics
+    return _apply_candidate_metrics(enriched, metrics_by_symbol)
+
+
+def _live_candidate_metrics(client: Any, symbol: str) -> dict[str, Any]:
+    metrics_fn = getattr(client, "candidate_metrics", None)
+    if metrics_fn is None:
+        return {}
+    try:
+        metrics = metrics_fn(symbol)
+    except Exception:
+        return {}
+    return metrics if isinstance(metrics, dict) else {}
+
+
+def _closed_signal_candles_by_symbol(candles_by_symbol: dict[str, list[Candle]]) -> dict[str, list[Candle]]:
+    return {
+        symbol: candles[:-1]
+        for symbol, candles in candles_by_symbol.items()
+        if len(candles) >= 2
+    }
+
+
+def _infer_live_market_regime(
+    cfg: BotConfig,
+    client: Any,
+    candidates: list[Candidate],
+    candles_by_symbol: dict[str, list[Candle]],
+    tickers: list[MarketSnapshot],
+) -> str:
+    btc_candles = candles_by_symbol.get("BTCUSDT") or (
+        _safe_klines(client, "BTCUSDT", cfg.market_data_interval, cfg.market_data_limit)
+        if _ticker_symbols_include(tickers, "BTCUSDT")
+        else []
+    )
+    eth_candles = candles_by_symbol.get("ETHUSDT") or (
+        _safe_klines(client, "ETHUSDT", cfg.market_data_interval, cfg.market_data_limit)
+        if _ticker_symbols_include(tickers, "ETHUSDT")
+        else []
+    )
+    return _infer_candidate_regime(candidates, btc_candles=btc_candles, eth_candles=eth_candles)
+
+
+def _infer_candidate_regime(
+    candidates: list[Candidate],
+    btc_candles: list[Candle] | None = None,
+    eth_candles: list[Candle] | None = None,
+) -> str:
+    up_count = sum(1 for candidate in candidates if candidate.change_15m > 0)
+    down_count = sum(1 for candidate in candidates if candidate.change_15m < 0)
+    if btc_candles or eth_candles:
+        return classify_market_regime(btc_candles or [], eth_candles or [], alt_up_count=up_count, alt_down_count=down_count)
+    if up_count > down_count:
+        return "STRONG"
+    if down_count > up_count:
+        return "WEAK"
+    return "RANGE"
+
+
+def _safe_klines(client: Any, symbol: str, interval: str, limit: int) -> list[Candle]:
+    try:
+        candles = client.klines(symbol, interval, limit)
+    except Exception:
+        return []
+    return candles if isinstance(candles, list) else []
+
+
+def _ticker_symbols_include(tickers: list[MarketSnapshot], symbol: str) -> bool:
+    return any(ticker.symbol == symbol for ticker in tickers)
+
+
+def _build_trade_signal(
+    cfg: BotConfig,
+    candidate: Candidate,
+    candles: list[Candle],
+    direction: Direction,
+    market_regime: str,
+) -> TradeSignal:
+    entry_price = candles[-1].close
+    stop_distance = max(atr(candles, cfg.atr_lookback) * cfg.atr_stop_multiplier, entry_price * 0.005)
+    if direction == "LONG":
+        stop_price = max(entry_price - stop_distance, entry_price * 0.01)
+    else:
+        stop_price = entry_price + stop_distance
+    entry_mode = _select_entry_mode(cfg, candles, direction, market_regime)
+    score = score_candidate(cfg, candidate, direction=direction, market_regime=market_regime)
+    if entry_mode == "RANGE_REVERSION":
+        score = _boost_range_reversion_score(cfg, score)
+    return TradeSignal(
+        symbol=candidate.symbol,
+        direction=direction,
+        score=score,
+        entry_mode=entry_mode,
+        entry_price=entry_price,
+        stop_price=stop_price,
+    )
+
+
+def _first_tradeable_signal(
+    cfg: BotConfig,
+    candidate: Candidate,
+    candles: list[Candle],
+    requested_direction: Direction | str,
+    market_regime: str,
+) -> TradeSignal:
+    signals = [
+        _build_trade_signal(cfg, candidate, candles, direction, market_regime)
+        for direction in _candidate_directions(requested_direction, market_regime, candidate)
+    ]
+    for signal in signals:
+        if signal_reject_reason(cfg, signal, market_regime) is None:
+            return signal
+    return signals[0]
+
+
+def _candidate_directions(requested_direction: Direction | str, market_regime: str, candidate: Candidate) -> list[Direction]:
+    if requested_direction in {"LONG", "SHORT"}:
+        return [requested_direction]  # type: ignore[list-item]
+    if market_regime in {"WEAK", "DOWNSIDE_RISK"}:
+        return ["SHORT", "LONG"]
+    if market_regime in {"STRONG", "UPSIDE_SQUEEZE"}:
+        return ["LONG", "SHORT"]
+    if candidate.change_15m > 0:
+        return ["SHORT", "LONG"]
+    return ["LONG", "SHORT"]
+
+
+def _select_entry_mode(cfg: BotConfig, candles: list[Candle], direction: Direction, market_regime: str | None = None) -> str:
+    buffer_pct = max(0.0, float(getattr(cfg, "min_breakout_buffer_pct", 0.0)))
+    min_close_position = max(0.0, float(getattr(cfg, "min_direct_breakout_close_position", 0.0)))
+    max_wick_pct = max(0.0, float(getattr(cfg, "max_direct_breakout_wick_pct", 1.0)))
+    min_volume_ratio = max(0.0, float(getattr(cfg, "min_direct_breakout_volume_ratio", 0.0)))
+    range_lookback = max(1, int(getattr(cfg, "range_reversion_lookback", 20)))
+    range_edge_pct = max(0.0, float(getattr(cfg, "range_reversion_edge_pct", 0.25)))
+    range_volume_ratio = max(0.0, float(getattr(cfg, "min_range_reversion_volume_ratio", 1.0)))
+    if direction == "LONG":
+        if cfg.entry_mode_direct_breakout and direct_breakout_long(
+            candles,
+            buffer_pct=buffer_pct,
+            min_close_position=min_close_position,
+            max_wick_pct=max_wick_pct,
+            min_volume_ratio=min_volume_ratio,
+        ):
+            return "DIRECT_BREAKOUT"
+        if cfg.entry_mode_break_retest and break_retest_long(candles):
+            return "BREAK_RETEST"
+        if (
+            getattr(cfg, "enable_range_reversion_entry", False)
+            and market_regime == "RANGE"
+            and range_reversion_long(candles, lookback=range_lookback, edge_pct=range_edge_pct, min_volume_ratio=range_volume_ratio)
+        ):
+            return "RANGE_REVERSION"
+    else:
+        if cfg.entry_mode_direct_breakout and direct_breakout_short(
+            candles,
+            buffer_pct=buffer_pct,
+            min_close_position=min_close_position,
+            max_wick_pct=max_wick_pct,
+            min_volume_ratio=min_volume_ratio,
+        ):
+            return "DIRECT_BREAKOUT"
+        if cfg.entry_mode_break_retest and break_retest_short(candles):
+            return "BREAK_RETEST"
+        if (
+            getattr(cfg, "enable_range_reversion_entry", False)
+            and market_regime == "RANGE"
+            and range_reversion_short(candles, lookback=range_lookback, edge_pct=range_edge_pct, min_volume_ratio=range_volume_ratio)
+        ):
+            return "RANGE_REVERSION"
+    return "NONE"
+
+
+def _boost_range_reversion_score(cfg: BotConfig, score: Any) -> Any:
+    factors = dict(score.factors)
+    bonus = max(0.0, float(getattr(cfg, "range_reversion_score_bonus", 0.0)))
+    factors["range_reversion"] = bonus
+    total = max(0, min(100, int(round(score.total + bonus))))
+    grade = _grade_for_total(cfg, total)
+    if total >= int(getattr(cfg, "min_range_reversion_score", cfg.min_entry_score)) and grade not in {"A", "B"}:
+        grade = "B"
+    return replace(score, total=total, grade=grade, factors=factors)
+
+
+def _grade_for_total(cfg: BotConfig, total: int) -> str:
+    if total >= cfg.a_grade_score:
+        return "A"
+    if total >= cfg.b_grade_score:
+        return "B"
+    if total >= 60:
+        return "C"
+    return "IGNORE"
+
+
+def _cost_risk_reject(
+    cfg: BotConfig,
+    cost_model: CostModel,
+    signal: TradeSignal,
+    quantity: float,
+    order_book: Any | None,
+) -> dict[str, Any] | None:
+    entry_fill, exit_fill = _estimate_round_trip_fills(cfg, cost_model, signal, quantity, order_book)
+    if not getattr(entry_fill, "depth_sufficient", True):
+        return {
+            "symbol": signal.symbol,
+            "reason": "order_book_depth_insufficient",
+            "quantity": round(quantity, 12),
+            "estimated_entry_notional": round(entry_fill.notional, 8),
+        }
+    max_spread_pct = max(0.0, float(getattr(cfg, "max_order_book_spread_pct", 0.0)))
+    spread_pct = _cost_pct(entry_fill.spread_cost, entry_fill.notional)
+    if max_spread_pct > 0 and spread_pct > max_spread_pct:
+        return {
+            "symbol": signal.symbol,
+            "reason": "order_book_spread_too_wide",
+            "spread_pct": round(spread_pct, 8),
+            "max_order_book_spread_pct": max_spread_pct,
+        }
+    max_slippage_pct = max(0.0, float(getattr(cfg, "max_slippage_pct", 0.0)))
+    slippage_pct = _cost_pct(entry_fill.slippage_cost, entry_fill.notional)
+    if max_slippage_pct > 0 and slippage_pct > max_slippage_pct:
+        return {
+            "symbol": signal.symbol,
+            "reason": "order_book_slippage_too_high",
+            "slippage_pct": round(slippage_pct, 8),
+            "max_slippage_pct": max_slippage_pct,
+        }
+    min_ratio = max(0.0, float(getattr(cfg, "min_stop_cost_ratio", 0.0)))
+    if min_ratio <= 0:
+        return None
+    stop_risk = abs(signal.entry_price - signal.stop_price) * quantity
+    if stop_risk <= 0:
+        return {
+            "symbol": signal.symbol,
+            "reason": "cost_too_high",
+            "stop_risk": round(stop_risk, 8),
+            "estimated_round_trip_cost": 0.0,
+            "min_stop_cost_ratio": min_ratio,
+        }
+    estimated_cost = entry_fill.fee + entry_fill.execution_cost + exit_fill.fee + exit_fill.execution_cost
+    if estimated_cost * min_ratio <= stop_risk:
+        return None
+    return {
+        "symbol": signal.symbol,
+        "reason": "cost_too_high",
+        "stop_risk": round(stop_risk, 8),
+        "estimated_round_trip_cost": round(estimated_cost, 8),
+        "min_stop_cost_ratio": min_ratio,
+    }
+
+
+def _estimate_round_trip_cost(
+    cfg: BotConfig,
+    cost_model: CostModel,
+    signal: TradeSignal,
+    quantity: float,
+    order_book: Any | None,
+) -> float:
+    entry_fill, exit_fill = _estimate_round_trip_fills(cfg, cost_model, signal, quantity, order_book)
+    return entry_fill.fee + entry_fill.execution_cost + exit_fill.fee + exit_fill.execution_cost
+
+
+def _estimate_round_trip_fills(
+    cfg: BotConfig,
+    cost_model: CostModel,
+    signal: TradeSignal,
+    quantity: float,
+    order_book: Any | None,
+) -> tuple[Any, Any]:
+    entry_side = "BUY" if signal.direction == "LONG" else "SELL"
+    exit_side = "SELL" if signal.direction == "LONG" else "BUY"
+    entry_fill = cost_model.estimate_fill(
+        symbol=signal.symbol,
+        side=entry_side,
+        quantity=quantity,
+        reference_price=signal.entry_price,
+        order_type=str(getattr(cfg, "entry_order_type", "MARKET")).upper(),
+        order_book=order_book,
+    )
+    exit_fill = cost_model.estimate_fill(
+        symbol=signal.symbol,
+        side=exit_side,
+        quantity=quantity,
+        reference_price=signal.entry_price,
+        order_type=str(getattr(cfg, "exit_order_type", "MARKET")).upper(),
+        order_book=None,
+    )
+    return entry_fill, exit_fill
+
+
+def _cost_pct(cost: float, notional: float) -> float:
+    if notional <= 0:
+        return 0.0
+    return max(0.0, float(cost)) / notional
+
+
+def _replay_exit(position: Position, exit_candle: Candle) -> tuple[float, str]:
+    if position.direction == "LONG" and exit_candle.low <= position.stop_price:
+        return position.stop_price, "STOP"
+    if position.direction == "SHORT" and exit_candle.high >= position.stop_price:
+        return position.stop_price, "STOP"
+    return exit_candle.close, "MANUAL"
+
+
+def _update_open_positions(
+    cfg: BotConfig,
+    broker: PaperBroker,
+    risk: RiskManager,
+    journal: JsonlJournal,
+    candles_by_symbol: dict[str, list[Candle]],
+    client: Any | None = None,
+) -> tuple[int, set[str], dict[str, int]]:
+    closed = 0
+    closed_symbols: set[str] = set()
+    stopped_symbols: dict[str, int] = {}
+    for symbol, position in list(broker.positions.items()):
+        candles = candles_by_symbol.get(symbol, [])
+        if not candles:
+            continue
+        latest = candles[-1]
+        position.highest_price = max(position.highest_price, latest.high)
+        position.lowest_price = min(position.lowest_price, latest.low)
+        partial_closed = _apply_profit_management(cfg, broker, risk, journal, symbol, position, latest)
+        closed += partial_closed
+        exit_price, exit_reason = _live_exit(cfg, position, candles)
+        if exit_price is None or exit_reason is None:
+            continue
+        trade = broker.close_position(
+            symbol,
+            price=exit_price,
+            reason=exit_reason,
+            timestamp=latest.open_time,
+            order_book=_safe_order_book(client, symbol),
+        )
+        risk.mark_realized_pnl(trade.net_pnl)
+        journal.write_event("closed_trade", asdict(trade))
+        closed += 1
+        closed_symbols.add(symbol)
+        if exit_reason == "STOP":
+            stopped_symbols[symbol] = latest.open_time
+    return closed, closed_symbols, stopped_symbols
+
+
+def _apply_profit_management(
+    cfg: BotConfig,
+    broker: PaperBroker,
+    risk: RiskManager,
+    journal: JsonlJournal,
+    symbol: str,
+    position: Position,
+    latest: Candle,
+) -> int:
+    initial_stop = position.initial_stop_price or position.stop_price
+    initial_r = abs(position.entry_price - initial_stop)
+    if initial_r <= 0:
+        return 0
+    closed = 0
+    favorable_move = (
+        position.highest_price - position.entry_price
+        if position.direction == "LONG"
+        else position.entry_price - position.lowest_price
+    )
+    breakeven_activation_r = max(0.0, float(getattr(cfg, "breakeven_activation_r", 0.0)))
+    if not position.breakeven_stop_set and breakeven_activation_r > 0 and favorable_move >= initial_r * breakeven_activation_r:
+        if position.direction == "LONG":
+            position.stop_price = max(position.stop_price, position.entry_price)
+        else:
+            position.stop_price = min(position.stop_price, position.entry_price)
+        position.breakeven_stop_set = True
+        journal.write_event(
+            "position_update",
+            {
+                "symbol": symbol,
+                "reason": "breakeven_stop",
+                "stop_price": position.stop_price,
+                "trigger_r": breakeven_activation_r,
+            },
+        )
+    take_profit_r = max(0.0, float(getattr(cfg, "partial_take_profit_r", 0.0)))
+    take_profit_pct = max(0.0, min(1.0, float(getattr(cfg, "partial_take_profit_pct", 0.0))))
+    if position.partial_take_profit_done or take_profit_r <= 0 or take_profit_pct <= 0:
+        return closed
+    target_price = (
+        position.entry_price + initial_r * take_profit_r
+        if position.direction == "LONG"
+        else position.entry_price - initial_r * take_profit_r
+    )
+    target_hit = latest.high >= target_price if position.direction == "LONG" else latest.low <= target_price
+    if not target_hit:
+        return closed
+    close_quantity = position.quantity * take_profit_pct
+    trade = broker.close_position(
+        symbol,
+        price=target_price,
+        reason="TAKE_PROFIT",
+        timestamp=latest.open_time,
+        quantity=close_quantity,
+    )
+    risk.mark_realized_pnl(trade.net_pnl)
+    remaining = broker.positions.get(symbol)
+    if remaining is not None:
+        remaining.partial_take_profit_done = True
+    journal.write_event("closed_trade", asdict(trade))
+    return closed + 1
+
+
+def _safe_order_book(client: Any | None, symbol: str) -> Any:
+    if client is None:
+        return None
+    order_book_fn = getattr(client, "order_book", None)
+    if order_book_fn is None:
+        return None
+    try:
+        return order_book_fn(symbol, limit=20)
+    except Exception:
+        return None
+
+
+def _day_bucket(open_time_ms: int) -> int:
+    return int(open_time_ms) // 86_400_000
+
+
+def _current_day_bucket() -> int:
+    return int(time.time() * 1000) // 86_400_000
+
+
+def _restore_loop_account_state(
+    account_state_path: str | Path | None,
+    broker: PaperBroker,
+    risk: RiskManager,
+    stopout_counts: dict[tuple[str, int], int],
+) -> None:
+    if account_state_path is None:
+        return
+    try:
+        snapshot = load_account_snapshot(account_state_path)
+    except Exception:
+        return
+    cash = snapshot.get("cash")
+    if isinstance(cash, (int, float)) and cash > 0:
+        broker.cash = float(cash)
+    broker.positions.update(_positions_from_snapshot(snapshot.get("positions", [])))
+    risk_state = snapshot.get("risk_state")
+    if not isinstance(risk_state, dict):
+        return
+    current_day = _current_day_bucket()
+    if int(risk_state.get("day_bucket", -1)) != current_day:
+        return
+    risk.day_bucket = current_day
+    start_equity = risk_state.get("start_of_day_equity")
+    risk.start_of_day_equity = float(start_equity) if isinstance(start_equity, (int, float)) and start_equity > 0 else broker.cash
+    realized = risk_state.get("realized_pnl_today")
+    if isinstance(realized, (int, float)):
+        risk.realized_pnl_today = float(realized)
+    consecutive = risk_state.get("consecutive_losses")
+    if isinstance(consecutive, int):
+        risk.consecutive_losses = max(0, consecutive)
+    for row in risk_state.get("symbol_stopouts", []):
+        if not isinstance(row, dict):
+            continue
+        symbol = row.get("symbol")
+        day_bucket = row.get("day_bucket")
+        count = row.get("count")
+        if isinstance(symbol, str) and day_bucket == current_day and isinstance(count, int) and count > 0:
+            stopout_counts[(symbol, day_bucket)] = count
+
+
+def _positions_from_snapshot(rows: Any) -> dict[str, Position]:
+    if not isinstance(rows, list):
+        return {}
+    positions: dict[str, Position] = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        try:
+            position = Position(
+                symbol=str(row["symbol"]),
+                direction=row["direction"],
+                quantity=float(row["quantity"]),
+                entry_price=float(row["entry_price"]),
+                stop_price=float(row["stop_price"]),
+                opened_at=int(row["opened_at"]),
+                grade=row.get("grade", "B"),
+                entry_mode=row.get("entry_mode", "DIRECT_BREAKOUT"),
+                highest_price=max(float(row.get("entry_price", 0.0)), float(row.get("mark_price", 0.0))),
+                lowest_price=min(float(row.get("entry_price", 0.0)), float(row.get("mark_price", row.get("entry_price", 0.0)))),
+                reference_entry_price=float(row.get("reference_entry_price", row.get("entry_price", 0.0))),
+                entry_fee=float(row.get("entry_fee", 0.0)),
+                entry_slippage_cost=float(row.get("entry_slippage_cost", 0.0)),
+                entry_spread_cost=float(row.get("entry_spread_cost", 0.0)),
+                funding_rate=float(row.get("funding_rate", 0.0)),
+                entry_order_type=str(row.get("entry_order_type", "MARKET")),
+                entry_liquidity=str(row.get("entry_liquidity", "TAKER")),
+                initial_quantity=float(row.get("initial_quantity", row.get("quantity", 0.0))),
+                initial_stop_price=float(row.get("initial_stop_price", row.get("stop_price", 0.0))),
+                partial_take_profit_done=bool(row.get("partial_take_profit_done", False)),
+                breakeven_stop_set=bool(row.get("breakeven_stop_set", False)),
+            )
+        except Exception:
+            continue
+        positions[position.symbol] = position
+    return positions
+
+
+def _live_exit(cfg: BotConfig, position: Position, candles: list[Candle]) -> tuple[float | None, str | None]:
+    latest = candles[-1]
+    if latest.open_time <= position.opened_at:
+        return None, None
+    if position.direction == "LONG" and latest.low <= position.stop_price:
+        return position.stop_price, "STOP"
+    if position.direction == "SHORT" and latest.high >= position.stop_price:
+        return position.stop_price, "STOP"
+
+    initial_stop = position.initial_stop_price or position.stop_price
+    initial_r = abs(position.entry_price - initial_stop)
+    if initial_r > 0 and cfg.trailing_activation_r > 0 and cfg.trailing_atr_multiplier > 0:
+        current_atr = atr(candles, cfg.atr_lookback)
+        if position.direction == "LONG":
+            favorable_move = position.highest_price - position.entry_price
+            if favorable_move >= initial_r * cfg.trailing_activation_r:
+                trailing_stop = max(position.stop_price, position.highest_price - current_atr * cfg.trailing_atr_multiplier)
+                if latest.low <= trailing_stop:
+                    return trailing_stop, "TRAILING"
+        else:
+            favorable_move = position.entry_price - position.lowest_price
+            if favorable_move >= initial_r * cfg.trailing_activation_r:
+                trailing_stop = min(position.stop_price, position.lowest_price + current_atr * cfg.trailing_atr_multiplier)
+                if latest.high >= trailing_stop:
+                    return trailing_stop, "TRAILING"
+
+    elapsed_minutes = (latest.open_time - position.opened_at) / 60_000
+    if cfg.timeout_no_progress_minutes > 0 and elapsed_minutes >= cfg.timeout_no_progress_minutes and initial_r > 0:
+        if position.direction == "LONG":
+            favorable_move = position.highest_price - position.entry_price
+        else:
+            favorable_move = position.entry_price - position.lowest_price
+        if favorable_move < initial_r * 0.25:
+            return latest.close, "TIMEOUT"
+    if elapsed_minutes >= cfg.timeout_max_minutes:
+        return latest.close, "TIMEOUT"
+    return None, None
+
+
+def _save_loop_account_state(
+    cfg: BotConfig,
+    broker: PaperBroker,
+    risk: RiskManager,
+    candles_by_symbol: dict[str, list[Candle]],
+    account_state_path: str | Path | None,
+    stopout_counts: dict[tuple[str, int], int] | None = None,
+) -> None:
+    if account_state_path is None:
+        return
+    mark_prices = {
+        symbol: candles[-1].close
+        for symbol, candles in candles_by_symbol.items()
+        if candles
+    }
+    snapshot = build_account_snapshot(
+        cfg,
+        cash=broker.cash,
+        positions=broker.positions,
+        mark_prices=mark_prices,
+        realized_pnl=risk.realized_pnl_today,
+        risk_state=_risk_state_snapshot(risk, stopout_counts or {}),
+    )
+    save_account_snapshot(account_state_path, snapshot)
+
+
+def _risk_state_snapshot(risk: RiskManager, stopout_counts: dict[tuple[str, int], int]) -> dict[str, Any]:
+    day_bucket = risk.day_bucket if risk.day_bucket is not None else _current_day_bucket()
+    return {
+        "day_bucket": day_bucket,
+        "start_of_day_equity": risk.start_of_day_equity,
+        "realized_pnl_today": round(risk.realized_pnl_today, 8),
+        "consecutive_losses": risk.consecutive_losses,
+        "symbol_stopouts": [
+            {"symbol": symbol, "day_bucket": day_bucket, "count": count}
+            for (symbol, day_bucket), count in sorted(stopout_counts.items())
+            if count > 0
+        ],
+    }
+
+
+def _latest_day_bucket(candles_by_symbol: dict[str, list[Candle]]) -> int | None:
+    latest_times = [candles[-1].open_time for candles in candles_by_symbol.values() if candles]
+    if not latest_times:
+        return None
+    return _day_bucket(max(latest_times))
+
+
+def _drop_old_stopout_counts(stopout_counts: dict[tuple[str, int], int], day_bucket: int) -> None:
+    for key in list(stopout_counts):
+        if key[1] != day_bucket:
+            del stopout_counts[key]
+
+
+def _latest_mark_prices(candles_by_symbol: dict[str, list[Candle]]) -> dict[str, float]:
+    return {
+        symbol: candles[-1].close
+        for symbol, candles in candles_by_symbol.items()
+        if candles
+    }
