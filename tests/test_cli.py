@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 from bot.cost_model import FeeRates
 from bot.cli import main
+from bot.cost_model import OrderBook
 from bot.models import Candle, MarketSnapshot, SymbolFilter
 
 
@@ -200,6 +201,103 @@ class CliTests(unittest.TestCase):
         self.assertEqual(payload["symbols"], ["DOGEUSDT"])
         self.assertEqual(payload["metrics_history"]["DOGEUSDT"][1]["taker_buy_sell_ratio"], 1.7)
 
+    def test_capture_free_snapshot_command_appends_store_row(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Path(tmp) / "metrics.jsonl"
+            with patch("bot.cli.BinancePublicClient", return_value=FreeDataCliFakeClient()):
+                code = main(
+                    [
+                        "capture-free-snapshot",
+                        "--symbols",
+                        "DOGEUSDT",
+                        "--store",
+                        str(store),
+                    ]
+                )
+
+            rows = [json.loads(line) for line in store.read_text(encoding="utf-8").splitlines()]
+
+        self.assertEqual(code, 0)
+        self.assertEqual(rows[0]["data"]["DOGEUSDT"]["metrics"]["taker_buy_sell_ratio"], 1.8)
+
+    def test_free_store_to_replay_command_merges_metrics_history(self):
+        replay_data = {
+            "symbols": ["DOGEUSDT"],
+            "candles": {"DOGEUSDT": [[1000, 1, 1, 1, 1, 1], [1300, 1, 1, 1, 1, 1]]},
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            replay_path = Path(tmp) / "replay.json"
+            store_path = Path(tmp) / "metrics.jsonl"
+            output_path = Path(tmp) / "merged.json"
+            replay_path.write_text(json.dumps(replay_data), encoding="utf-8")
+            store_path.write_text(
+                json.dumps(
+                    {
+                        "timestamp": 1300,
+                        "data": {
+                            "DOGEUSDT": {
+                                "metrics": {
+                                    "taker_buy_sell_ratio": 1.9,
+                                    "oi_change": 0.02,
+                                }
+                            }
+                        },
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+
+            code = main(
+                [
+                    "free-store-to-replay",
+                    "--input-replay",
+                    str(replay_path),
+                    "--store",
+                    str(store_path),
+                    "--output",
+                    str(output_path),
+                ]
+            )
+            payload = json.loads(output_path.read_text(encoding="utf-8"))
+
+        self.assertEqual(code, 0)
+        self.assertEqual(payload["metrics_history"]["DOGEUSDT"][0]["timestamp"], 1300)
+
+    def test_binance_vision_download_command_uses_free_data_downloader(self):
+        captured = {}
+
+        def fake_download(**kwargs):
+            captured.update(kwargs)
+            Path(kwargs["output_dir"]).mkdir(parents=True, exist_ok=True)
+            path = Path(kwargs["output_dir"]) / "DOGEUSDT-5m-2026-07-01.zip"
+            path.write_bytes(b"zip")
+            return [path]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch("bot.cli.download_binance_vision_files", side_effect=fake_download):
+                code = main(
+                    [
+                        "binance-vision-download",
+                        "--symbols",
+                        "DOGEUSDT",
+                        "--data-type",
+                        "klines",
+                        "--interval",
+                        "5m",
+                        "--start-date",
+                        "2026-07-01",
+                        "--end-date",
+                        "2026-07-01",
+                        "--output-dir",
+                        tmp,
+                    ]
+                )
+
+        self.assertEqual(code, 0)
+        self.assertEqual(captured["symbols"], ["DOGEUSDT"])
+        self.assertEqual(captured["data_type"], "klines")
+
     def test_medium_term_command_prints_replay_analysis(self):
         replay_data = {
             "tickers": [
@@ -305,6 +403,23 @@ class CaptureReplayCliFakeClient:
             {"timestamp": 1300, "taker_buy_sell_ratio": 1.7},
             {"timestamp": 1600, "taker_buy_sell_ratio": 1.4},
         ]
+
+
+class FreeDataCliFakeClient:
+    def candidate_metrics(self, symbol):
+        return {
+            "oi_change": 0.03,
+            "taker_buy_sell_ratio": 1.8,
+            "funding_rate": 0.0001,
+            "long_short_ratio": 1.2,
+        }
+
+    def order_book(self, symbol, limit=20):
+        return OrderBook(
+            symbol=symbol,
+            bids=[(0.199, 1000.0)],
+            asks=[(0.201, 900.0)],
+        )
 
 
 if __name__ == "__main__":

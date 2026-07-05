@@ -10,6 +10,15 @@ from bot.binance_public import BinancePublicClient
 from bot.config import load_config
 from bot.cost_model import CostModel, build_cost_model_from_config
 from bot.env_loader import load_binance_credentials
+from bot.free_data import (
+    append_jsonl,
+    capture_free_snapshot,
+    download_binance_vision_files,
+    merge_metrics_store_into_replay,
+    parse_symbols_required,
+    run_capture_free_loop,
+    write_json,
+)
 from bot.journal import JsonlJournal
 from bot.models import ClosedTrade
 from bot.replay_capture import build_replay_payload, parse_symbol_list, write_replay_payload
@@ -74,6 +83,36 @@ def main(argv: list[str] | None = None) -> int:
     capture_replay.add_argument("--interval", default=None)
     capture_replay.add_argument("--limit", type=int, default=None)
     capture_replay.add_argument("--no-metrics", action="store_true")
+
+    free_snapshot = sub.add_parser("capture-free-snapshot")
+    free_snapshot.add_argument("--config", default=None)
+    free_snapshot.add_argument("--symbols", required=True)
+    free_snapshot.add_argument("--store", default="data/free/metrics-history.jsonl")
+    free_snapshot.add_argument("--depth-limit", type=int, default=20)
+
+    free_loop = sub.add_parser("capture-free-loop")
+    free_loop.add_argument("--config", default=None)
+    free_loop.add_argument("--symbols", required=True)
+    free_loop.add_argument("--store", default="data/free/metrics-history.jsonl")
+    free_loop.add_argument("--depth-limit", type=int, default=20)
+    free_loop.add_argument("--interval-seconds", type=float, default=300.0)
+    free_loop.add_argument("--iterations", type=int, default=1)
+    free_loop.add_argument("--forever", action="store_true")
+
+    free_replay = sub.add_parser("free-store-to-replay")
+    free_replay.add_argument("--input-replay", required=True)
+    free_replay.add_argument("--store", default="data/free/metrics-history.jsonl")
+    free_replay.add_argument("--output", required=True)
+
+    vision = sub.add_parser("binance-vision-download")
+    vision.add_argument("--symbols", required=True)
+    vision.add_argument("--data-type", required=True)
+    vision.add_argument("--interval", default=None)
+    vision.add_argument("--start-date", required=True)
+    vision.add_argument("--end-date", required=True)
+    vision.add_argument("--output-dir", default="data/free/binance-vision")
+    vision.add_argument("--market", default="um")
+    vision.add_argument("--frequency", choices=["daily", "monthly"], default="daily")
 
     report = sub.add_parser("report")
     report.add_argument("--journal", required=True)
@@ -158,6 +197,50 @@ def main(argv: list[str] | None = None) -> int:
         )
         write_replay_payload(args.output, payload)
         print(f"capture-replay wrote {len(payload.get('symbols', []))} symbols to {args.output}")
+        return 0
+    if args.command == "capture-free-snapshot":
+        cfg = load_config(args.config)
+        snapshot = capture_free_snapshot(
+            cfg,
+            BinancePublicClient(),
+            symbols=parse_symbols_required(args.symbols),
+            depth_limit=args.depth_limit,
+        )
+        append_jsonl(args.store, snapshot)
+        print(f"capture-free-snapshot wrote {len(snapshot.get('symbols', []))} symbols to {args.store}")
+        return 0
+    if args.command == "capture-free-loop":
+        cfg = load_config(args.config)
+        iterations = -1 if args.forever else args.iterations
+        written = run_capture_free_loop(
+            cfg,
+            BinancePublicClient(),
+            symbols=parse_symbols_required(args.symbols),
+            store_path=args.store,
+            depth_limit=args.depth_limit,
+            interval_seconds=args.interval_seconds,
+            iterations=iterations,
+        )
+        print(f"capture-free-loop wrote {written} snapshots to {args.store}")
+        return 0
+    if args.command == "free-store-to-replay":
+        replay = json.loads(Path(args.input_replay).read_text(encoding="utf-8"))
+        merged = merge_metrics_store_into_replay(replay, args.store)
+        write_json(args.output, merged)
+        print(f"free-store-to-replay wrote {args.output}")
+        return 0
+    if args.command == "binance-vision-download":
+        paths = download_binance_vision_files(
+            symbols=parse_symbols_required(args.symbols),
+            data_type=args.data_type,
+            interval=args.interval,
+            start_date=args.start_date,
+            end_date=args.end_date,
+            output_dir=args.output_dir,
+            market=args.market,
+            frequency=args.frequency,
+        )
+        print(f"binance-vision-download wrote {len(paths)} files to {args.output_dir}")
         return 0
     if args.command == "report":
         journal = JsonlJournal(Path(args.journal))

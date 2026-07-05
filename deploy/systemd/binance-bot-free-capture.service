@@ -1,0 +1,23 @@
+[Unit]
+Description=Binance free market data capture loop
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=binancebot
+Group=binancebot
+WorkingDirectory=/opt/binance-bot
+Environment=PYTHONUNBUFFERED=1
+Environment=FREE_DATA_SYMBOLS=BTCUSDT,ETHUSDT,SOLUSDT,BNBUSDT,XRPUSDT,DOGEUSDT,ADAUSDT,LINKUSDT,AVAXUSDT,TRXUSDT,DOTUSDT,LTCUSDT,BCHUSDT,NEARUSDT,APTUSDT,ARBUSDT,OPUSDT,SUIUSDT,ENAUSDT,WIFUSDT,PEPEUSDT
+EnvironmentFile=-/etc/binance-bot.env
+ExecStart=/opt/binance-bot/.venv/bin/python -m bot.cli capture-free-loop --config config.paper-20usdt-aggressive.yaml --symbols ${FREE_DATA_SYMBOLS} --store data/free/metrics-history.jsonl --depth-limit 20 --interval-seconds 300 --forever
+Restart=always
+RestartSec=10
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ReadWritePaths=/opt/binance-bot
+
+[Install]
+WantedBy=multi-user.target
