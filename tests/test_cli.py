@@ -122,6 +122,61 @@ class CliTests(unittest.TestCase):
         self.assertIn("report", rows[0])
         self.assertIn("min_entry_score", rows[0]["config"])
 
+    def test_walk_forward_command_outputs_out_of_sample_report(self):
+        replay_data = {
+            "market_regime": "STRONG",
+            "tickers": [
+                {
+                    "symbol": "DOGEUSDT",
+                    "last_price": 115.0,
+                    "quote_volume_24h": 80_000_000,
+                    "price_change_pct_24h": 0.18,
+                }
+            ],
+            "filters": {"DOGEUSDT": {"min_qty": 1, "step_size": 1, "min_notional": 5}},
+            "candles": {"DOGEUSDT": self._two_breakout_windows()},
+            "metrics": {
+                "DOGEUSDT": {
+                    "oi_change": 0.03,
+                    "taker_buy_sell_ratio": 1.8,
+                    "funding_rate": 0.0001,
+                    "long_short_ratio": 1.2,
+                    "is_basket_leader": True,
+                }
+            },
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            replay_path = Path(tmp) / "history.json"
+            replay_path.write_text(json.dumps(replay_data), encoding="utf-8")
+            output = StringIO()
+
+            with redirect_stdout(output):
+                code = main(
+                    [
+                        "walk-forward",
+                        "--input",
+                        str(replay_path),
+                        "--min-entry-scores",
+                        "45,70",
+                        "--directions",
+                        "LONG",
+                        "--train-window",
+                        "90",
+                        "--test-window",
+                        "90",
+                        "--step",
+                        "90",
+                        "--min-oos-trades",
+                        "1",
+                    ]
+                )
+
+        payload = json.loads(output.getvalue())
+        self.assertEqual(code, 0)
+        self.assertEqual(payload["diagnostics"]["window_count"], 1)
+        self.assertIn("aggregate", payload)
+        self.assertIn("verdict", payload)
+
     def test_medium_term_command_prints_replay_analysis(self):
         replay_data = {
             "tickers": [
@@ -193,6 +248,17 @@ class CliTests(unittest.TestCase):
             rows.append([i, 100.0, 101.0, 99.0, 100.0, 100.0])
         rows.append([70, 100.0, 112.0, 99.0, 111.0, 1000.0])
         rows.append([71, 111.0, 116.0, 110.0, 115.0, 900.0])
+        return rows
+
+    @staticmethod
+    def _two_breakout_windows():
+        rows = []
+        for i in range(180):
+            rows.append([i, 100.0, 101.0, 99.0, 100.0, 100.0])
+        rows[70] = [70, 100.0, 112.0, 99.0, 111.0, 1000.0]
+        rows[71] = [71, 111.0, 116.0, 110.0, 115.0, 900.0]
+        rows[160] = [160, 100.0, 112.0, 99.0, 111.0, 1000.0]
+        rows[161] = [161, 111.0, 116.0, 110.0, 115.0, 900.0]
         return rows
 
 

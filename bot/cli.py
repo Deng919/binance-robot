@@ -4,7 +4,7 @@ import argparse
 import json
 from pathlib import Path
 
-from bot.backtest import parse_direction_list, parse_int_list, run_parameter_scan_file
+from bot.backtest import parse_direction_list, parse_int_list, run_parameter_scan_file, run_walk_forward_file
 from bot.binance_signed import BinanceSignedClient, summarize_account_info, summarize_spot_account_info
 from bot.binance_public import BinancePublicClient
 from bot.config import load_config
@@ -55,6 +55,16 @@ def main(argv: list[str] | None = None) -> int:
     parameter_scan.add_argument("--input", required=True)
     parameter_scan.add_argument("--min-entry-scores", default="55,65,75")
     parameter_scan.add_argument("--directions", default="AUTO,LONG,SHORT")
+
+    walk_forward = sub.add_parser("walk-forward")
+    walk_forward.add_argument("--config", default=None)
+    walk_forward.add_argument("--input", required=True)
+    walk_forward.add_argument("--min-entry-scores", default="55,65,75")
+    walk_forward.add_argument("--directions", default="AUTO,LONG,SHORT")
+    walk_forward.add_argument("--train-window", type=int, default=120)
+    walk_forward.add_argument("--test-window", type=int, default=60)
+    walk_forward.add_argument("--step", type=int, default=None)
+    walk_forward.add_argument("--min-oos-trades", type=int, default=30)
 
     report = sub.add_parser("report")
     report.add_argument("--journal", required=True)
@@ -112,6 +122,20 @@ def main(argv: list[str] | None = None) -> int:
             directions=parse_direction_list(args.directions),
         )
         print(json.dumps(rows, ensure_ascii=False, indent=2, sort_keys=True))
+        return 0
+    if args.command == "walk-forward":
+        cfg = load_config(args.config)
+        result = run_walk_forward_file(
+            cfg,
+            args.input,
+            min_entry_scores=parse_int_list(args.min_entry_scores),
+            directions=parse_direction_list(args.directions),
+            train_window=args.train_window,
+            test_window=args.test_window,
+            step=args.step,
+            min_oos_trades=args.min_oos_trades,
+        )
+        print(json.dumps(result, ensure_ascii=False, indent=2, sort_keys=True))
         return 0
     if args.command == "report":
         journal = JsonlJournal(Path(args.journal))

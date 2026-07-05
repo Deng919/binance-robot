@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import tempfile
 from dataclasses import replace
 from pathlib import Path
@@ -50,6 +51,144 @@ def run_parameter_scan_file(
         reverse=True,
     )
     return rows
+
+
+def run_walk_forward_file(
+    cfg: BotConfig,
+    path: str | Path,
+    min_entry_scores: list[int],
+    directions: list[str],
+    train_window: int,
+    test_window: int,
+    step: int | None = None,
+    min_oos_trades: int = 30,
+) -> dict[str, Any]:
+    if train_window <= 0:
+        raise ValueError("train_window must be positive")
+    if test_window <= 0:
+        raise ValueError("test_window must be positive")
+    selected_step = step if step is not None else test_window
+    if selected_step <= 0:
+        raise ValueError("step must be positive")
+
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    total_bars = _replay_bar_count(data)
+    windows: list[dict[str, Any]] = []
+    out_of_sample_trades: list[ClosedTrade] = []
+
+    start = 0
+    while start + train_window + test_window <= total_bars:
+        train_start = start
+        train_end = start + train_window
+        test_start = train_end
+        test_end = test_start + test_window
+        train_data = _slice_replay_data(data, train_start, train_end)
+        test_data = _slice_replay_data(data, test_start, test_end)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            train_path = Path(tmp) / "train.json"
+            test_path = Path(tmp) / "test.json"
+            train_path.write_text(json.dumps(train_data), encoding="utf-8")
+            test_path.write_text(json.dumps(test_data), encoding="utf-8")
+
+            train_rows = run_parameter_scan_file(cfg, train_path, min_entry_scores, directions)
+            best = train_rows[0] if train_rows else {"config": {}, "report": build_report([])}
+            test_trades = _run_replay_and_collect_trades(
+                replace(cfg, min_entry_score=int(best["config"].get("min_entry_score", cfg.min_entry_score))),
+                test_path,
+                direction=str(best["config"].get("direction", "AUTO")),
+            )
+
+        out_of_sample_trades.extend(test_trades)
+        test_report = build_report(test_trades)
+        windows.append(
+            {
+                "index": len(windows),
+                "train": {
+                    "start_index": train_start,
+                    "end_index": train_end,
+                    "best_config": best["config"],
+                    "best_report": best["report"],
+                    "candidate_count": len(train_rows),
+                },
+                "test": {
+                    "start_index": test_start,
+                    "end_index": test_end,
+                    "report": test_report,
+                },
+            }
+        )
+        start += selected_step
+
+    aggregate = build_report(out_of_sample_trades)
+    positive_windows = sum(1 for window in windows if window["test"]["report"].get("total_net_pnl", 0.0) > 0)
+    negative_windows = sum(1 for window in windows if window["test"]["report"].get("total_net_pnl", 0.0) < 0)
+    verdict = _walk_forward_verdict(aggregate, positive_windows, negative_windows, min_oos_trades)
+    return {
+        "config_space": {
+            "min_entry_scores": [int(value) for value in min_entry_scores],
+            "directions": directions,
+        },
+        "diagnostics": {
+            "total_bars": total_bars,
+            "train_window": train_window,
+            "test_window": test_window,
+            "step": selected_step,
+            "window_count": len(windows),
+            "min_oos_trades": min_oos_trades,
+            "positive_oos_windows": positive_windows,
+            "negative_oos_windows": negative_windows,
+        },
+        "windows": windows,
+        "aggregate": aggregate,
+        "verdict": verdict,
+    }
+
+
+def _run_replay_and_collect_trades(cfg: BotConfig, path: Path, direction: str) -> list[ClosedTrade]:
+    with tempfile.TemporaryDirectory() as tmp:
+        journal = JsonlJournal(Path(tmp) / "events.jsonl")
+        run_replay_strategy_file(cfg, path, journal, direction=direction)
+        return [
+            ClosedTrade(**event["data"])
+            for event in journal.read_events()
+            if event.get("type") == "closed_trade"
+        ]
+
+
+def _replay_bar_count(data: dict[str, Any]) -> int:
+    candles = data.get("candles") or {}
+    if not isinstance(candles, dict) or not candles:
+        return 0
+    return max((len(rows) for rows in candles.values() if isinstance(rows, list)), default=0)
+
+
+def _slice_replay_data(data: dict[str, Any], start: int, end: int) -> dict[str, Any]:
+    sliced = dict(data)
+    candles = data.get("candles") or {}
+    sliced["candles"] = {
+        symbol: rows[start:end]
+        for symbol, rows in candles.items()
+        if isinstance(rows, list)
+    }
+    return sliced
+
+
+def _walk_forward_verdict(
+    aggregate: dict[str, Any],
+    positive_windows: int,
+    negative_windows: int,
+    min_oos_trades: int,
+) -> str:
+    if aggregate.get("trade_count", 0) < min_oos_trades:
+        return "INSUFFICIENT_SAMPLE"
+    if (
+        aggregate.get("total_net_pnl", 0.0) > 0
+        and aggregate.get("profit_factor", 0.0) >= 1.0
+        and positive_windows >= negative_windows
+    ):
+        return "PASS"
+    return "FAIL"
 
 
 def parse_int_list(text: str) -> list[int]:
