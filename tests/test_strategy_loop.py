@@ -354,9 +354,95 @@ class StrategyLoopTests(unittest.TestCase):
 
         self.assertEqual(closed_count, 1)
         self.assertEqual(broker.positions["DOGEUSDT"].quantity, 5)
-        self.assertGreaterEqual(broker.positions["DOGEUSDT"].stop_price, broker.positions["DOGEUSDT"].entry_price)
+        self.assertGreaterEqual(broker.positions["DOGEUSDT"].stop_price, broker.positions["DOGEUSDT"].reference_entry_price)
         self.assertTrue(any(row["type"] == "position_update" and row["data"]["reason"] == "breakeven_stop" for row in rows))
         self.assertTrue(any(row["type"] == "closed_trade" and row["data"]["exit_reason"] == "TAKE_PROFIT" for row in rows))
+
+    def test_partial_take_profit_uses_reference_entry_for_profit_target(self):
+        cfg = replace(
+            BotConfig.default(),
+            partial_take_profit_r=1.0,
+            partial_take_profit_pct=0.5,
+            breakeven_activation_r=0.0,
+            trailing_activation_r=0.0,
+            timeout_max_minutes=999,
+        )
+        from bot.paper_broker import PaperBroker
+        from bot.risk import RiskManager
+
+        broker = PaperBroker(cfg)
+        broker.positions["DOGEUSDT"] = Position(
+            "DOGEUSDT",
+            "LONG",
+            quantity=1.0,
+            entry_price=98.0,
+            stop_price=97.0,
+            opened_at=0,
+            grade="A",
+            entry_mode="DIRECT_BREAKOUT",
+            highest_price=98.0,
+            lowest_price=98.0,
+            reference_entry_price=100.0,
+            initial_stop_price=97.0,
+        )
+        candles_by_symbol = {
+            "DOGEUSDT": [
+                Candle(60_000, 100.0, 103.5, 99.0, 102.0, 100.0),
+            ]
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = JsonlJournal(Path(tmp) / "events.jsonl")
+
+            closed_count, _, _ = _update_open_positions(cfg, broker, RiskManager(cfg), journal, candles_by_symbol, client=None)
+            rows = list(journal.read_events())
+
+        self.assertEqual(closed_count, 1)
+        trade = next(row["data"] for row in rows if row["type"] == "closed_trade")
+        self.assertEqual(trade["exit_reason"], "TAKE_PROFIT")
+        self.assertEqual(trade["reference_exit_price"], 103.0)
+        self.assertGreater(trade["gross_pnl"], 0)
+
+    def test_full_take_profit_does_not_run_second_exit_check(self):
+        cfg = replace(
+            BotConfig.default(),
+            partial_take_profit_r=1.0,
+            partial_take_profit_pct=1.0,
+            breakeven_activation_r=0.0,
+            trailing_activation_r=0.0,
+            timeout_max_minutes=999,
+        )
+        from bot.paper_broker import PaperBroker
+        from bot.risk import RiskManager
+
+        broker = PaperBroker(cfg)
+        broker.positions["DOGEUSDT"] = Position(
+            "DOGEUSDT",
+            "LONG",
+            quantity=1.0,
+            entry_price=100.0,
+            stop_price=95.0,
+            opened_at=0,
+            grade="A",
+            entry_mode="DIRECT_BREAKOUT",
+            highest_price=100.0,
+            lowest_price=100.0,
+            reference_entry_price=100.0,
+            initial_stop_price=95.0,
+        )
+        candles_by_symbol = {
+            "DOGEUSDT": [
+                Candle(60_000, 100.0, 106.0, 99.0, 105.0, 100.0),
+            ]
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = JsonlJournal(Path(tmp) / "events.jsonl")
+
+            closed_count, _, _ = _update_open_positions(cfg, broker, RiskManager(cfg), journal, candles_by_symbol, client=None)
+            rows = list(journal.read_events())
+
+        self.assertEqual(closed_count, 1)
+        self.assertNotIn("DOGEUSDT", broker.positions)
+        self.assertEqual([row["type"] for row in rows].count("closed_trade"), 1)
 
     def test_paper_strategy_loop_logs_market_state(self):
         cfg = replace(BotConfig.default(), scan_interval_seconds=0)

@@ -30,7 +30,7 @@ min_direct_breakout_volume_ratio: 1.8
 require_strong_regime_alignment: true
 min_break_retest_grade: A
 max_symbol_stopouts_per_day: 1
-min_stop_cost_ratio: 6
+min_stop_cost_ratio: 8
 max_order_book_spread_pct: 0.0008
 extreme_funding_rate_abs: 0.001
 extreme_long_short_ratio: 2.3

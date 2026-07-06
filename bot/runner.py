@@ -788,6 +788,9 @@ def _update_open_positions(
         position.lowest_price = min(position.lowest_price, latest.low)
         partial_closed = _apply_profit_management(cfg, broker, risk, journal, symbol, position, latest)
         closed += partial_closed
+        if symbol not in broker.positions:
+            closed_symbols.add(symbol)
+            continue
         exit_price, exit_reason = _live_exit(cfg, position, candles)
         if exit_price is None or exit_reason is None:
             continue
@@ -817,21 +820,22 @@ def _apply_profit_management(
     latest: Candle,
 ) -> int:
     initial_stop = position.initial_stop_price or position.stop_price
-    initial_r = abs(position.entry_price - initial_stop)
+    entry_basis = _position_entry_basis(position)
+    initial_r = abs(entry_basis - initial_stop)
     if initial_r <= 0:
         return 0
     closed = 0
     favorable_move = (
-        position.highest_price - position.entry_price
+        position.highest_price - entry_basis
         if position.direction == "LONG"
-        else position.entry_price - position.lowest_price
+        else entry_basis - position.lowest_price
     )
     breakeven_activation_r = max(0.0, float(getattr(cfg, "breakeven_activation_r", 0.0)))
     if not position.breakeven_stop_set and breakeven_activation_r > 0 and favorable_move >= initial_r * breakeven_activation_r:
         if position.direction == "LONG":
-            position.stop_price = max(position.stop_price, position.entry_price)
+            position.stop_price = max(position.stop_price, entry_basis)
         else:
-            position.stop_price = min(position.stop_price, position.entry_price)
+            position.stop_price = min(position.stop_price, entry_basis)
         position.breakeven_stop_set = True
         journal.write_event(
             "position_update",
@@ -847,9 +851,9 @@ def _apply_profit_management(
     if position.partial_take_profit_done or take_profit_r <= 0 or take_profit_pct <= 0:
         return closed
     target_price = (
-        position.entry_price + initial_r * take_profit_r
+        entry_basis + initial_r * take_profit_r
         if position.direction == "LONG"
-        else position.entry_price - initial_r * take_profit_r
+        else entry_basis - initial_r * take_profit_r
     )
     target_hit = latest.high >= target_price if position.direction == "LONG" else latest.low <= target_price
     if not target_hit:
@@ -868,6 +872,11 @@ def _apply_profit_management(
         remaining.partial_take_profit_done = True
     journal.write_event("closed_trade", asdict(trade))
     return closed + 1
+
+
+def _position_entry_basis(position: Position) -> float:
+    reference_entry = float(position.reference_entry_price or 0.0)
+    return reference_entry if reference_entry > 0 else position.entry_price
 
 
 def _safe_order_book(client: Any | None, symbol: str) -> Any:
@@ -978,17 +987,18 @@ def _live_exit(cfg: BotConfig, position: Position, candles: list[Candle]) -> tup
         return position.stop_price, "STOP"
 
     initial_stop = position.initial_stop_price or position.stop_price
-    initial_r = abs(position.entry_price - initial_stop)
+    entry_basis = _position_entry_basis(position)
+    initial_r = abs(entry_basis - initial_stop)
     if initial_r > 0 and cfg.trailing_activation_r > 0 and cfg.trailing_atr_multiplier > 0:
         current_atr = atr(candles, cfg.atr_lookback)
         if position.direction == "LONG":
-            favorable_move = position.highest_price - position.entry_price
+            favorable_move = position.highest_price - entry_basis
             if favorable_move >= initial_r * cfg.trailing_activation_r:
                 trailing_stop = max(position.stop_price, position.highest_price - current_atr * cfg.trailing_atr_multiplier)
                 if latest.low <= trailing_stop:
                     return trailing_stop, "TRAILING"
         else:
-            favorable_move = position.entry_price - position.lowest_price
+            favorable_move = entry_basis - position.lowest_price
             if favorable_move >= initial_r * cfg.trailing_activation_r:
                 trailing_stop = min(position.stop_price, position.lowest_price + current_atr * cfg.trailing_atr_multiplier)
                 if latest.high >= trailing_stop:
@@ -997,9 +1007,9 @@ def _live_exit(cfg: BotConfig, position: Position, candles: list[Candle]) -> tup
     elapsed_minutes = (latest.open_time - position.opened_at) / 60_000
     if cfg.timeout_no_progress_minutes > 0 and elapsed_minutes >= cfg.timeout_no_progress_minutes and initial_r > 0:
         if position.direction == "LONG":
-            favorable_move = position.highest_price - position.entry_price
+            favorable_move = position.highest_price - entry_basis
         else:
-            favorable_move = position.entry_price - position.lowest_price
+            favorable_move = entry_basis - position.lowest_price
         if favorable_move < initial_r * 0.25:
             return latest.close, "TIMEOUT"
     if elapsed_minutes >= cfg.timeout_max_minutes:
