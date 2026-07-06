@@ -1,6 +1,8 @@
 import json
 import http.server
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -136,6 +138,30 @@ class UiServerTests(unittest.TestCase):
         self.assertFalse(state["live_account"]["ok"])
         self.assertIn("missing read-only credentials", state["live_account"]["error"])
         self.assertIn("snapshot", state)
+
+    def test_controller_state_does_not_block_on_initial_live_account_refresh(self):
+        release = threading.Event()
+
+        def slow_live_account_loader():
+            release.wait(timeout=5)
+            return {"enabled": True, "ok": True, "account": {"estimated_total_usdt": "20"}, "error": ""}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            controller = PaperLoopController(
+                Path(tmp),
+                live_account_loader=slow_live_account_loader,
+                live_account_background_refresh=True,
+                live_account_initial_wait_seconds=0.01,
+            )
+            started = time.monotonic()
+            state = controller.state()
+            elapsed = time.monotonic() - started
+            release.set()
+
+        self.assertLess(elapsed, 0.5)
+        self.assertFalse(state["live_account"]["ok"])
+        self.assertIn("加载", state["live_account"]["error"])
+        self.assertIn("experiments", state)
 
     def test_controller_state_includes_experiment_comparison(self):
         trade = ClosedTrade("DOGEUSDT", "LONG", 1.0, 1.3, 1.0, 0.3, 0.0, 0.3, "MANUAL", "A", "DIRECT_BREAKOUT")

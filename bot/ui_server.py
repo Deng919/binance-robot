@@ -146,6 +146,7 @@ class PaperLoopController:
         live_account_loader: Callable[[], dict[str, Any]] | None = None,
         live_account_ttl_seconds: int = 15,
         live_account_background_refresh: bool = True,
+        live_account_initial_wait_seconds: float = 0.25,
     ):
         self.root = Path(root)
         self.python_executable = python_executable or sys.executable
@@ -153,6 +154,7 @@ class PaperLoopController:
         self.live_account_loader = live_account_loader or (lambda: build_live_account_snapshot(self.root / ".env"))
         self.live_account_ttl_seconds = max(1, int(live_account_ttl_seconds))
         self.live_account_background_refresh = live_account_background_refresh
+        self.live_account_initial_wait_seconds = max(0.0, float(live_account_initial_wait_seconds))
         self.live_account_cache: dict[str, Any] | None = None
         self.live_account_cache_at = 0.0
         self.live_account_refreshing = False
@@ -264,6 +266,21 @@ class PaperLoopController:
             if cached is not None and self.live_account_background_refresh:
                 self._start_live_account_refresh_locked()
                 return _stale_live_account_state(cached, "")
+            if cached is None and self.live_account_background_refresh:
+                self._start_live_account_refresh_locked()
+        if cached is None and self.live_account_background_refresh:
+            warmed = self._wait_for_live_account_cache()
+            if warmed is not None:
+                return warmed
+            return {
+                "enabled": False,
+                "ok": False,
+                "stale": False,
+                "account": empty_live_account_summary(),
+                "error": "只读账户加载中",
+                "last_error": "",
+                "updated_at": int(time.time()),
+            }
         try:
             state = self.live_account_loader()
         except Exception as exc:
@@ -307,6 +324,16 @@ class PaperLoopController:
                 if self.live_account_cache is not None:
                     self.live_account_cache["last_error"] = str(exc)
                 self.live_account_refreshing = False
+
+    def _wait_for_live_account_cache(self) -> dict[str, Any] | None:
+        deadline = time.monotonic() + self.live_account_initial_wait_seconds
+        while time.monotonic() < deadline:
+            with self.live_account_lock:
+                if self.live_account_cache is not None:
+                    return self.live_account_cache
+            time.sleep(0.01)
+        with self.live_account_lock:
+            return self.live_account_cache
 
 
 def build_live_account_snapshot(env_path: str | Path = ".env") -> dict[str, Any]:
