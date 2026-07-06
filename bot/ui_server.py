@@ -7,7 +7,7 @@ import sys
 import threading
 import time
 import traceback
-from collections import Counter
+from collections import Counter, deque
 from dataclasses import asdict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -53,30 +53,63 @@ class LocalThreadingHTTPServer(ThreadingHTTPServer):
 
 def build_journal_snapshot(path: str | Path, recent_limit: int = 80) -> dict[str, Any]:
     journal_path = Path(path)
-    events: list[dict[str, Any]] = []
+    counts: Counter[str] = Counter()
+    trades: list[ClosedTrade] = []
+    top_signals: list[dict[str, Any]] = []
+    signal_reject_reasons: Counter[str] = Counter()
+    risk_reject_reasons: Counter[str] = Counter()
+    entry_modes: Counter[str] = Counter()
+    market_state: dict[str, Any] = {}
+    positions: dict[str, dict[str, Any]] = {}
+    recent_events: deque[dict[str, Any]] = deque(maxlen=max(0, int(recent_limit)))
+
     if journal_path.exists():
         with journal_path.open("r", encoding="utf-8") as handle:
             for line in handle:
                 if not line.strip():
                     continue
                 try:
-                    events.append(json.loads(line))
+                    event = json.loads(line)
                 except json.JSONDecodeError:
                     continue
+                if not isinstance(event, dict):
+                    continue
+                event_type = str(event.get("type", "unknown"))
+                data = event.get("data", {})
+                data = data if isinstance(data, dict) else {}
+                counts[event_type] += 1
+                if recent_events.maxlen:
+                    recent_events.append(event)
+                if event_type == "market_state":
+                    market_state = data
+                elif event_type == "closed_trade":
+                    try:
+                        trades.append(ClosedTrade(**data))
+                    except TypeError:
+                        pass
+                    symbol = data.get("symbol")
+                    if symbol:
+                        positions.pop(str(symbol), None)
+                elif event_type == "open_position":
+                    symbol = data.get("symbol")
+                    if symbol:
+                        positions[str(symbol)] = data
+                elif event_type == "signal":
+                    entry_mode = str(data.get("entry_mode") or "UNKNOWN")
+                    entry_modes[entry_mode] += 1
+                    top_signals.append(data)
+                    top_signals.sort(key=lambda row: row.get("score", {}).get("total", 0), reverse=True)
+                    del top_signals[10:]
+                elif event_type == "signal_reject":
+                    signal_reject_reasons[str(data.get("reason") or "unknown")] += 1
+                elif event_type == "risk_reject":
+                    risk_reject_reasons[str(data.get("reason") or "unknown")] += 1
 
-    counts = Counter(event.get("type", "unknown") for event in events)
-    trades = [ClosedTrade(**event["data"]) for event in events if event.get("type") == "closed_trade"]
-    top_signals = sorted(
-        [event["data"] for event in events if event.get("type") == "signal"],
-        key=lambda data: data.get("score", {}).get("total", 0),
-        reverse=True,
-    )[:10]
     diagnostics = {
-        "signal_reject_reasons": _reason_counts(events, "signal_reject"),
-        "risk_reject_reasons": _reason_counts(events, "risk_reject"),
-        "entry_modes": _entry_mode_counts(events),
+        "signal_reject_reasons": dict(signal_reject_reasons),
+        "risk_reject_reasons": dict(risk_reject_reasons),
+        "entry_modes": dict(entry_modes),
     }
-    market_state = next((event.get("data", {}) for event in reversed(events) if event.get("type") == "market_state"), {})
     return {
         "path": str(journal_path),
         "exists": journal_path.exists(),
@@ -84,9 +117,9 @@ def build_journal_snapshot(path: str | Path, recent_limit: int = 80) -> dict[str
         "diagnostics": diagnostics,
         "market_state": market_state,
         "report": build_report(trades),
-        "open_positions": _open_positions(events),
+        "open_positions": list(positions.values()),
         "top_signals": top_signals,
-        "recent_events": events[-recent_limit:],
+        "recent_events": list(recent_events),
     }
 
 

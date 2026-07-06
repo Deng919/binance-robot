@@ -76,6 +76,20 @@ class UiServerTests(unittest.TestCase):
         self.assertEqual(snapshot["diagnostics"]["entry_modes"]["UNKNOWN"], 1)
         self.assertEqual(snapshot["market_state"]["market_regime"], "RANGE")
 
+    def test_journal_snapshot_honors_zero_recent_limit(self):
+        rows = [
+            {"type": "candidate", "data": {"symbol": "ONEUSDT"}},
+            {"type": "candidate", "data": {"symbol": "TWOUSDT"}},
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = Path(tmp) / "events.jsonl"
+            journal.write_text("\n".join(json.dumps(row) for row in rows), encoding="utf-8")
+
+            snapshot = build_journal_snapshot(journal, recent_limit=0)
+
+        self.assertEqual(snapshot["event_counts"]["candidate"], 2)
+        self.assertEqual(snapshot["recent_events"], [])
+
     def test_controller_starts_aggressive_profile_command(self):
         launched = {}
 
