@@ -165,6 +165,27 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(aggressive.cooldown_after_stop_minutes, 240)
         self.assertEqual(aggressive.max_symbol_stopouts_per_day, 1)
 
+    def test_experiment_profiles_load_distinct_strategy_shapes(self):
+        trend = load_config("config.experiment-trend-breakout.yaml")
+        retest = load_config("config.experiment-break-retest.yaml")
+        range_reversion = load_config("config.experiment-range-reversion.yaml")
+        conservative = load_config("config.experiment-conservative-momentum.yaml")
+
+        self.assertTrue(trend.entry_mode_direct_breakout)
+        self.assertFalse(trend.entry_mode_break_retest)
+        self.assertFalse(trend.enable_range_reversion_entry)
+        self.assertFalse(retest.entry_mode_direct_breakout)
+        self.assertTrue(retest.entry_mode_break_retest)
+        self.assertFalse(retest.enable_range_reversion_entry)
+        self.assertFalse(range_reversion.entry_mode_direct_breakout)
+        self.assertFalse(range_reversion.entry_mode_break_retest)
+        self.assertTrue(range_reversion.enable_range_reversion_entry)
+        self.assertGreaterEqual(conservative.min_entry_score, trend.min_entry_score)
+        self.assertGreater(conservative.min_stop_cost_ratio, trend.min_stop_cost_ratio)
+        self.assertEqual(trend.initial_equity_usdt, 20.0)
+        self.assertEqual(retest.candidate_limit, 60)
+        self.assertEqual(range_reversion.symbols_exclude, ["BTCUSDT", "ETHUSDT"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -24,6 +24,7 @@ from bot.env_loader import (
     load_usdt_cny_rate_timeout_seconds,
 )
 from bot.exchange_rate import resolve_usdt_cny_rate
+from bot.experiments import build_experiment_report
 from bot.models import ClosedTrade, Position
 from bot.paper_broker import PaperBroker
 from bot.report import build_report
@@ -243,6 +244,7 @@ class PaperLoopController:
             "profiles": [{"id": key, "label": PROFILE_LABELS[key]} for key in PROFILE_CONFIGS],
             "snapshot": snapshot,
             "account": load_account_snapshot(account_state_path),
+            "experiments": build_experiment_snapshot(self.root / "data" / "paper" / "experiments"),
             "live_account": self._live_account_state(),
             "stdout_tail": _read_tail(run.get("stdout")),
             "stderr_tail": _read_tail(run.get("stderr")),
@@ -352,6 +354,18 @@ def build_live_account_snapshot(env_path: str | Path = ".env") -> dict[str, Any]
         "last_error": "",
         "updated_at": int(time.time()),
     }
+
+
+def build_experiment_snapshot(root: str | Path = "data/paper/experiments") -> dict[str, Any]:
+    try:
+        return build_experiment_report(root)
+    except Exception as exc:
+        return {
+            "root": str(root),
+            "strategies": [],
+            "best": None,
+            "error": str(exc),
+        }
 
 
 def empty_live_account_summary() -> dict[str, Any]:
@@ -772,6 +786,15 @@ _LEGACY_DASHBOARD_HTML = r"""<!doctype html>
           <div class="panel"><h2>模拟持仓</h2><div class="table-wrap"><table><thead><tr><th>标的</th><th>数量</th><th>入场价</th><th>标记价</th><th>浮盈亏</th><th>风险</th><th></th></tr></thead><tbody id="positions"></tbody></table></div></div>
           <div class="panel"><h2>优先信号</h2><div class="table-wrap"><table><thead><tr><th>标的</th><th>分数</th><th>等级</th><th>入场模式</th></tr></thead><tbody id="signals"></tbody></table></div></div>
         </div>
+        <div id="strategyComparison" class="panel" style="margin-top:16px">
+          <div class="panel-head"><h2>策略对比</h2><span id="experimentBest" class="pill">等待数据</span></div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>排名</th><th>策略</th><th>净收益</th><th>胜率</th><th>交易</th><th>最大回撤</th><th>成本</th><th>权益/持仓</th></tr></thead>
+              <tbody id="experimentRows"></tbody>
+            </table>
+          </div>
+        </div>
         <div id="advancedDetails" class="grid2" style="margin-top:16px">
           <div class="panel"><h2>近期事件</h2><div id="events" class="events"></div></div>
           <div class="panel"><h2>输出</h2><pre id="stdout"></pre><h2>错误</h2><pre id="stderr"></pre></div>
@@ -860,6 +883,21 @@ _LEGACY_DASHBOARD_HTML = r"""<!doctype html>
       $("spotAssets").innerHTML = readable && tradeAssets.length ? tradeAssets.map(a => `<tr><td>${esc(a.asset)}</td><td>${fmt(a.free_balance,8)}</td><td>${fmt(a.locked_balance,8)}</td><td>${fmt(a.total_balance,8)}</td></tr>`).join("") : `<tr><td colspan="4" class="small">${readable ? "无普通现货资产" : "现货数据不可用"}</td></tr>`;
       $("earnAssets").innerHTML = readable && earnAssets.length ? earnAssets.map(a => `<tr><td>${esc(a.asset)}</td><td>${fmt(a.free_balance,8)}</td><td>${fmt(a.locked_balance,8)}</td><td>${fmt(a.total_balance,8)}</td></tr>`).join("") : `<tr><td colspan="4" class="small">${readable ? "无理财/赚币资产" : "理财数据不可用"}</td></tr>`;
     }
+    function renderExperiments(experiments){
+      experiments = experiments || {};
+      const rows = experiments.strategies || [];
+      const best = experiments.best || null;
+      $("experimentBest").textContent = best ? `领先：${best.label || best.name}` : "等待实验数据";
+      $("experimentBest").className = "pill " + (best ? "good" : "warn");
+      $("experimentRows").innerHTML = rows.length ? rows.map(row => {
+        const report = row.report || {};
+        const account = row.account || {};
+        const eventCounts = row.event_counts || {};
+        const trades = report.trade_count || eventCounts.closed_trade || 0;
+        const positions = (account.positions || []).length;
+        return `<tr><td>${row.rank || "--"}</td><td>${esc(row.label || row.name)}<br><span class="small">${esc(row.name)}</span></td><td>${fmt(report.total_net_pnl)}</td><td>${fmt((report.win_rate||0)*100,1)}%</td><td>${trades}</td><td>${fmt(report.max_drawdown)}</td><td>${fmt(report.total_cost)}</td><td>${fmt(account.equity)} / ${positions}</td></tr>`;
+      }).join("") : `<tr><td colspan="8" class="small">${experiments.error ? esc(experiments.error) : "还没有策略实验数据"}</td></tr>`;
+    }
     function render(state){
       const running=state.running, account=state.account||{}, snapshot=state.snapshot||{}, report=snapshot.report||{};
       const diagnostics=snapshot.diagnostics||{}, marketState=snapshot.market_state||{};
@@ -887,6 +925,7 @@ _LEGACY_DASHBOARD_HTML = r"""<!doctype html>
       $("entryModes").innerHTML = formatCounts(diagnostics.entry_modes);
       $("rejectReasons").innerHTML = formatCounts(diagnostics.signal_reject_reasons);
       $("riskRejectReasons").innerHTML = formatCounts(diagnostics.risk_reject_reasons);
+      renderExperiments(state.experiments);
       renderLiveAccount(state.live_account);
       $("journalPath").textContent = state.run && state.run.journal ? state.run.journal : "";
       $("stdout").textContent=state.stdout_tail||""; $("stderr").textContent=state.stderr_tail||"";
@@ -1110,6 +1149,16 @@ DASHBOARD_HTML = r"""<!doctype html>
       </div>
     </section>
 
+    <section id="strategyComparison" class="panel">
+      <div class="panel-head"><h2>策略对比</h2><span id="experimentBest" class="pill">等待数据</span></div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>排名</th><th>策略</th><th>净收益</th><th>胜率</th><th>交易</th><th>最大回撤</th><th>成本</th><th>权益/持仓</th></tr></thead>
+          <tbody id="experimentRows"></tbody>
+        </table>
+      </div>
+    </section>
+
     <details id="accountDetails" class="panel">
       <summary>资产明细</summary>
       <div class="details-body">
@@ -1220,6 +1269,21 @@ DASHBOARD_HTML = r"""<!doctype html>
       $("spotAssets").innerHTML = readable && tradeAssets.length ? tradeAssets.map(a => `<tr><td>${esc(a.asset)}</td><td>${fmt(a.free_balance,8)}</td><td>${fmt(a.locked_balance,8)}</td><td>${fmt(a.total_balance,8)}</td></tr>`).join("") : `<tr><td colspan="4" class="small">${readable ? "无普通现货资产" : "现货数据不可用"}</td></tr>`;
       $("earnAssets").innerHTML = readable && earnAssets.length ? earnAssets.map(a => `<tr><td>${esc(a.asset)}</td><td>${fmt(a.free_balance,8)}</td><td>${fmt(a.locked_balance,8)}</td><td>${fmt(a.total_balance,8)}</td></tr>`).join("") : `<tr><td colspan="4" class="small">${readable ? "无理财/赚币资产" : "理财数据不可用"}</td></tr>`;
     }
+    function renderExperiments(experiments){
+      experiments = experiments || {};
+      const rows = experiments.strategies || [];
+      const best = experiments.best || null;
+      $("experimentBest").textContent = best ? `领先：${best.label || best.name}` : "等待实验数据";
+      $("experimentBest").className = "pill " + (best ? "good" : "warn");
+      $("experimentRows").innerHTML = rows.length ? rows.map(row => {
+        const report = row.report || {};
+        const account = row.account || {};
+        const eventCounts = row.event_counts || {};
+        const trades = report.trade_count || eventCounts.closed_trade || 0;
+        const positions = (account.positions || []).length;
+        return `<tr><td>${row.rank || "--"}</td><td>${esc(row.label || row.name)}<br><span class="small">${esc(row.name)}</span></td><td>${fmt(report.total_net_pnl)}</td><td>${fmt((report.win_rate||0)*100,1)}%</td><td>${trades}</td><td>${fmt(report.max_drawdown)}</td><td>${fmt(report.total_cost)}</td><td>${fmt(account.equity)} / ${positions}</td></tr>`;
+      }).join("") : `<tr><td colspan="8" class="small">${experiments.error ? esc(experiments.error) : "还没有策略实验数据"}</td></tr>`;
+    }
     function render(state){
       const running=state.running, account=state.account||{}, snapshot=state.snapshot||{}, report=snapshot.report||{};
       const diagnostics=snapshot.diagnostics||{}, marketState=snapshot.market_state||{};
@@ -1259,6 +1323,7 @@ DASHBOARD_HTML = r"""<!doctype html>
       $("entryModes").innerHTML = formatCounts(diagnostics.entry_modes);
       $("rejectReasons").innerHTML = formatCounts(diagnostics.signal_reject_reasons);
       $("riskRejectReasons").innerHTML = formatCounts(diagnostics.risk_reject_reasons);
+      renderExperiments(state.experiments);
       renderLiveAccount(state.live_account);
       $("journalPath").textContent = state.run && state.run.journal ? state.run.journal : "";
       $("stdout").textContent=state.stdout_tail||""; $("stderr").textContent=state.stderr_tail||"";

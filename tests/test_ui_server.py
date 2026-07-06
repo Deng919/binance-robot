@@ -137,6 +137,25 @@ class UiServerTests(unittest.TestCase):
         self.assertIn("missing read-only credentials", state["live_account"]["error"])
         self.assertIn("snapshot", state)
 
+    def test_controller_state_includes_experiment_comparison(self):
+        trade = ClosedTrade("DOGEUSDT", "LONG", 1.0, 1.3, 1.0, 0.3, 0.0, 0.3, "MANUAL", "A", "DIRECT_BREAKOUT")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            journal = root / "data" / "paper" / "experiments" / "trend_breakout" / "events.jsonl"
+            journal.parent.mkdir(parents=True, exist_ok=True)
+            journal.write_text(json.dumps({"type": "closed_trade", "data": trade.__dict__}) + "\n", encoding="utf-8")
+            controller = PaperLoopController(
+                root,
+                live_account_loader=lambda: {"ok": False, "account": {}, "error": ""},
+                live_account_background_refresh=False,
+            )
+
+            state = controller.state()
+
+        self.assertIn("experiments", state)
+        self.assertEqual(state["experiments"]["best"]["name"], "trend_breakout")
+        self.assertEqual(state["experiments"]["strategies"][0]["report"]["total_net_pnl"], 0.3)
+
     def test_controller_state_keeps_stale_live_account_after_refresh_error(self):
         calls = {"count": 0}
 
@@ -315,6 +334,16 @@ class UiServerTests(unittest.TestCase):
         ]:
             self.assertIn(element_id, DASHBOARD_HTML)
         for script_name in ["snapshot.diagnostics", "snapshot.market_state"]:
+            self.assertIn(script_name, DASHBOARD_HTML)
+
+    def test_dashboard_html_contains_strategy_comparison_widgets(self):
+        for element_id in [
+            'id="strategyComparison"',
+            'id="experimentBest"',
+            'id="experimentRows"',
+        ]:
+            self.assertIn(element_id, DASHBOARD_HTML)
+        for script_name in ["renderExperiments", "state.experiments"]:
             self.assertIn(script_name, DASHBOARD_HTML)
 
     def test_dashboard_html_has_simple_overview_flow(self):

@@ -10,6 +10,7 @@ from bot.binance_public import BinancePublicClient
 from bot.config import load_config
 from bot.cost_model import CostModel, build_cost_model_from_config
 from bot.env_loader import load_binance_credentials
+from bot.experiments import build_experiment_report, run_experiment_loop, select_experiment_strategies
 from bot.free_data import (
     append_jsonl,
     capture_free_snapshot,
@@ -116,6 +117,17 @@ def main(argv: list[str] | None = None) -> int:
 
     report = sub.add_parser("report")
     report.add_argument("--journal", required=True)
+
+    experiment_loop = sub.add_parser("experiment-loop")
+    experiment_loop.add_argument("--root", default="data/paper/experiments")
+    experiment_loop.add_argument("--strategies", default="all")
+    experiment_loop.add_argument("--iterations", type=int, default=1)
+    experiment_loop.add_argument("--forever", action="store_true")
+    experiment_loop.add_argument("--interval-seconds", type=float, default=300.0)
+
+    experiment_report = sub.add_parser("experiment-report")
+    experiment_report.add_argument("--root", default="data/paper/experiments")
+    experiment_report.add_argument("--strategies", default="all")
 
     medium = sub.add_parser("medium-term")
     medium.add_argument("--config", default=None)
@@ -249,6 +261,23 @@ def main(argv: list[str] | None = None) -> int:
             if event.get("type") == "closed_trade":
                 trades.append(ClosedTrade(**event["data"]))
         print(json.dumps(build_report(trades), ensure_ascii=False, indent=2, sort_keys=True))
+        return 0
+    if args.command == "experiment-loop":
+        strategies = select_experiment_strategies(args.strategies)
+        iterations = -1 if args.forever else max(0, int(args.iterations))
+        summary = run_experiment_loop(
+            root=Path(args.root),
+            client=BinancePublicClient(),
+            strategies=strategies,
+            iterations=iterations,
+            interval_seconds=args.interval_seconds,
+            cost_model_factory=_build_runtime_cost_model,
+        )
+        print(json.dumps(summary, ensure_ascii=False, indent=2, sort_keys=True))
+        return 0
+    if args.command == "experiment-report":
+        strategies = select_experiment_strategies(args.strategies)
+        print(json.dumps(build_experiment_report(Path(args.root), strategies), ensure_ascii=False, indent=2, sort_keys=True))
         return 0
     if args.command == "medium-term":
         cfg = load_config(args.config)

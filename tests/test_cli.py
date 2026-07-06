@@ -362,6 +362,54 @@ class CliTests(unittest.TestCase):
         self.assertEqual(payload["account"]["total_wallet_balance"], "25.0")
         self.assertNotIn("secret", output.getvalue().lower())
 
+    def test_experiment_loop_command_runs_selected_strategies(self):
+        captured = {}
+
+        def fake_experiment_loop(**kwargs):
+            captured.update(kwargs)
+            return {"rounds": 1, "strategies": [{"name": "trend_breakout"}]}
+
+        output = StringIO()
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch("bot.cli.run_experiment_loop", side_effect=fake_experiment_loop):
+                with redirect_stdout(output):
+                    code = main(
+                        [
+                            "experiment-loop",
+                            "--root",
+                            tmp,
+                            "--strategies",
+                            "trend_breakout,range_reversion",
+                            "--iterations",
+                            "1",
+                            "--interval-seconds",
+                            "0",
+                        ]
+                    )
+
+        payload = json.loads(output.getvalue())
+        self.assertEqual(code, 0)
+        self.assertEqual(payload["rounds"], 1)
+        self.assertEqual(captured["root"], Path(tmp))
+        self.assertEqual([row.name for row in captured["strategies"]], ["trend_breakout", "range_reversion"])
+        self.assertEqual(captured["iterations"], 1)
+
+    def test_experiment_report_command_prints_strategy_comparison(self):
+        report = {
+            "root": "data/paper/experiments",
+            "best": {"name": "trend_breakout"},
+            "strategies": [{"name": "trend_breakout", "rank": 1}],
+        }
+        output = StringIO()
+        with patch("bot.cli.build_experiment_report", return_value=report):
+            with redirect_stdout(output):
+                code = main(["experiment-report", "--root", "data/paper/experiments"])
+
+        payload = json.loads(output.getvalue())
+        self.assertEqual(code, 0)
+        self.assertEqual(payload["best"]["name"], "trend_breakout")
+        self.assertEqual(payload["strategies"][0]["rank"], 1)
+
     @staticmethod
     def _breakout_replay_candles():
         rows = []
