@@ -39,8 +39,10 @@ class RunnerIntegrationTests(unittest.TestCase):
             count = run_dry_scan(cfg, FakeClient(), journal, iterations=1)
             rows = list(journal.read_events())
         self.assertGreaterEqual(count, 1)
-        self.assertEqual(rows[0]["type"], "candidate")
-        self.assertEqual(rows[0]["data"]["symbol"], "DOGEUSDT")
+        symbols = [row["data"]["symbol"] for row in rows if row["type"] == "candidate"]
+        self.assertGreaterEqual(len(symbols), 2)
+        self.assertEqual(symbols[0], "BTCUSDT")
+        self.assertIn("DOGEUSDT", symbols)
 
     def test_replay_file_is_deterministic(self):
         candles = [

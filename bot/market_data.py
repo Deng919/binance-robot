@@ -29,12 +29,32 @@ def tradable_symbols(
         key=lambda symbol: _tradable_priority(ticker_by_symbol[symbol]),
         reverse=True,
     )
-    return eligible[:selected_limit]
+    return _with_pinned_symbols(eligible, getattr(cfg, "pinned_symbols", []), selected_limit)
 
 
 def _tradable_priority(ticker: MarketSnapshot) -> float:
     activity_boost = 1.0 + min(abs(ticker.price_change_pct_24h), 0.5) * 10.0
     return ticker.quote_volume_24h * activity_boost
+
+
+def _with_pinned_symbols(symbols: list[str], pinned_symbols: list[str], limit: int) -> list[str]:
+    if limit <= 0:
+        return []
+    available = set(symbols)
+    selected: list[str] = []
+    for symbol in _normalized_symbols(pinned_symbols):
+        if symbol in available and symbol not in selected:
+            selected.append(symbol)
+    for symbol in symbols:
+        if symbol not in selected:
+            selected.append(symbol)
+        if len(selected) >= limit:
+            break
+    return selected[:limit]
+
+
+def _normalized_symbols(symbols: list[str]) -> list[str]:
+    return [str(symbol).strip().upper() for symbol in symbols if str(symbol).strip()]
 
 
 def load_live_market(

@@ -10,7 +10,8 @@ class ConfigTests(unittest.TestCase):
         cfg = BotConfig.default()
         self.assertEqual(cfg.mode, "paper")
         self.assertEqual(cfg.initial_equity_usdt, 10000.0)
-        self.assertEqual(cfg.symbols_exclude, ["BTCUSDT", "ETHUSDT"])
+        self.assertEqual(cfg.symbols_exclude, [])
+        self.assertEqual(cfg.pinned_symbols, ["BTCUSDT", "ETHUSDT", "BNBUSDT"])
         self.assertEqual(cfg.max_concurrent_positions, 3)
         self.assertEqual(cfg.a_grade_risk_pct, 0.01)
         self.assertEqual(cfg.b_grade_risk_pct, 0.006)
@@ -61,6 +62,7 @@ class ConfigTests(unittest.TestCase):
                         "initial_equity_usdt: 2500",
                         "scan_interval_seconds: 30",
                         "symbols_exclude: [BTCUSDT, ETHUSDT, BNBUSDT]",
+                        "pinned_symbols: [BTCUSDT, BNBUSDT]",
                         "max_leverage: 5",
                         "market_data_interval: 15m",
                         "market_data_limit: 96",
@@ -106,6 +108,7 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(cfg.initial_equity_usdt, 2500.0)
         self.assertEqual(cfg.scan_interval_seconds, 30)
         self.assertEqual(cfg.symbols_exclude, ["BTCUSDT", "ETHUSDT", "BNBUSDT"])
+        self.assertEqual(cfg.pinned_symbols, ["BTCUSDT", "BNBUSDT"])
         self.assertEqual(cfg.max_leverage, 5.0)
         self.assertEqual(cfg.market_data_interval, "15m")
         self.assertEqual(cfg.market_data_limit, 96)
@@ -197,7 +200,7 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(medium.timeout_max_minutes, 4320)
         self.assertEqual(trend.initial_equity_usdt, 20.0)
         self.assertEqual(retest.candidate_limit, 60)
-        self.assertEqual(range_reversion.symbols_exclude, ["BTCUSDT", "ETHUSDT"])
+        self.assertEqual(range_reversion.symbols_exclude, [])
 
 
 if __name__ == "__main__":

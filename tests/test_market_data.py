@@ -17,6 +17,7 @@ class RecordingClient:
             "DOGEUSDT": SymbolFilter("DOGEUSDT", 1, 1, 5),
             "SOLUSDT": SymbolFilter("SOLUSDT", 0.1, 0.1, 5),
             "BTCUSDT": SymbolFilter("BTCUSDT", 0.001, 0.001, 5),
+            "BNBUSDT": SymbolFilter("BNBUSDT", 0.01, 0.01, 5),
         }
 
     def tickers_24h(self):
@@ -24,6 +25,7 @@ class RecordingClient:
             MarketSnapshot("DOGEUSDT", 0.2, 50_000_000, 0.12),
             MarketSnapshot("SOLUSDT", 120.0, 5_000_000, 0.03),
             MarketSnapshot("BTCUSDT", 60000.0, 1_000_000_000, 0.02),
+            MarketSnapshot("BNBUSDT", 600.0, 700_000_000, 0.05),
             MarketSnapshot("MISSINGUSDT", 1.0, 80_000_000, 0.05),
         ]
 
@@ -61,13 +63,13 @@ class ConcurrentKlineClient:
 
 
 class MarketDataTests(unittest.TestCase):
-    def test_tradable_symbols_filters_excluded_missing_and_low_volume_symbols(self):
+    def test_tradable_symbols_includes_btc_and_filters_missing_and_low_volume_symbols(self):
         cfg = replace(BotConfig.default(), min_24h_quote_volume_usdt=10_000_000, candidate_limit=10)
         client = RecordingClient()
 
         symbols = tradable_symbols(cfg, client.exchange_filters(), client.tickers_24h())
 
-        self.assertEqual(symbols, ["DOGEUSDT"])
+        self.assertEqual(symbols, ["BTCUSDT", "BNBUSDT", "DOGEUSDT"])
 
     def test_load_live_market_uses_configured_interval_and_limit(self):
         cfg = replace(
@@ -83,9 +85,12 @@ class MarketDataTests(unittest.TestCase):
 
         self.assertIn("DOGEUSDT", filters)
         self.assertEqual([ticker.symbol for ticker in tickers][:2], ["DOGEUSDT", "SOLUSDT"])
-        self.assertEqual(list(candles_by_symbol), ["DOGEUSDT"])
+        self.assertEqual(list(candles_by_symbol), ["BTCUSDT", "BNBUSDT", "DOGEUSDT"])
         self.assertEqual(len(candles_by_symbol["DOGEUSDT"]), 96)
-        self.assertEqual(client.calls, [("DOGEUSDT", "15m", 96)])
+        self.assertEqual(
+            client.calls,
+            [("BTCUSDT", "15m", 96), ("BNBUSDT", "15m", 96), ("DOGEUSDT", "15m", 96)],
+        )
 
     def test_load_live_market_prefetches_more_symbols_than_candidate_limit(self):
         cfg = replace(
@@ -100,7 +105,7 @@ class MarketDataTests(unittest.TestCase):
 
         self.assertEqual(
             [symbol for symbol, _, _ in client.calls],
-            ["DOGEUSDT", "SOLUSDT"],
+            ["BTCUSDT", "BNBUSDT", "DOGEUSDT"],
         )
 
     def test_load_live_market_fetches_klines_concurrently(self):

@@ -45,4 +45,28 @@ def build_candidates(
             )
         )
     candidates.sort(key=lambda item: (abs(item.change_15m), item.volume_ratio_5m, item.quote_volume_24h), reverse=True)
-    return candidates[: cfg.candidate_limit]
+    return _with_pinned_candidates(candidates, getattr(cfg, "pinned_symbols", []), cfg.candidate_limit)
+
+
+def _with_pinned_candidates(candidates: list[Candidate], pinned_symbols: list[str], limit: int) -> list[Candidate]:
+    if limit <= 0:
+        return []
+    by_symbol = {candidate.symbol: candidate for candidate in candidates}
+    selected: list[Candidate] = []
+    selected_symbols: set[str] = set()
+    for symbol in _normalized_symbols(pinned_symbols):
+        candidate = by_symbol.get(symbol)
+        if candidate is not None and symbol not in selected_symbols:
+            selected.append(candidate)
+            selected_symbols.add(symbol)
+    for candidate in candidates:
+        if candidate.symbol not in selected_symbols:
+            selected.append(candidate)
+            selected_symbols.add(candidate.symbol)
+        if len(selected) >= limit:
+            break
+    return selected[:limit]
+
+
+def _normalized_symbols(symbols: list[str]) -> list[str]:
+    return [str(symbol).strip().upper() for symbol in symbols if str(symbol).strip()]

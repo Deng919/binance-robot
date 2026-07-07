@@ -8,23 +8,53 @@ from bot.scanner import build_candidates
 
 
 class ScannerRegimeTests(unittest.TestCase):
-    def test_build_candidates_excludes_btc_eth_and_low_volume(self):
+    def test_build_candidates_includes_btc_eth_and_filters_low_volume(self):
         cfg = BotConfig.default()
         filters = {
             "DOGEUSDT": SymbolFilter("DOGEUSDT", 1, 1, 5),
             "BTCUSDT": SymbolFilter("BTCUSDT", 0.001, 0.001, 5),
+            "ETHUSDT": SymbolFilter("ETHUSDT", 0.001, 0.001, 5),
+            "BNBUSDT": SymbolFilter("BNBUSDT", 0.01, 0.01, 5),
             "LOWUSDT": SymbolFilter("LOWUSDT", 1, 1, 5),
         }
         tickers = [
             MarketSnapshot("DOGEUSDT", 0.2, 50_000_000, 0.10),
             MarketSnapshot("BTCUSDT", 60000, 1_000_000_000, 0.05),
+            MarketSnapshot("ETHUSDT", 3000, 900_000_000, 0.04),
+            MarketSnapshot("BNBUSDT", 600, 700_000_000, 0.03),
             MarketSnapshot("LOWUSDT", 1.0, 1_000_000, 0.50),
         ]
         candles = {
             "DOGEUSDT": [Candle(i, 1 + i, 2 + i, i, 2 + i, 100 + i) for i in range(70)],
+            "BTCUSDT": _candles_with_tail([100.0, 105.0, 108.0, 112.0], latest_volume=30.0),
+            "ETHUSDT": _candles_with_tail([100.0, 103.0, 105.0, 109.0], latest_volume=25.0),
+            "BNBUSDT": _candles_with_tail([100.0, 102.0, 104.0, 107.0], latest_volume=24.0),
         }
         candidates = build_candidates(cfg, filters, tickers, candles)
-        self.assertEqual([candidate.symbol for candidate in candidates], ["DOGEUSDT"])
+        self.assertEqual({candidate.symbol for candidate in candidates}, {"DOGEUSDT", "BTCUSDT", "ETHUSDT", "BNBUSDT"})
+
+    def test_build_candidates_pins_major_symbols_before_high_momentum_alts(self):
+        cfg = replace(BotConfig.default(), candidate_limit=3)
+        symbols = ["BTCUSDT", "ETHUSDT", "BNBUSDT", "FASTUSDT", "WILDUSDT"]
+        filters = {symbol: SymbolFilter(symbol, 0.001, 0.001, 5) for symbol in symbols}
+        tickers = [
+            MarketSnapshot("FASTUSDT", 1.0, 100_000_000, 0.40),
+            MarketSnapshot("WILDUSDT", 1.0, 100_000_000, -0.35),
+            MarketSnapshot("BTCUSDT", 60000, 1_000_000_000, 0.01),
+            MarketSnapshot("ETHUSDT", 3000, 900_000_000, 0.01),
+            MarketSnapshot("BNBUSDT", 600, 700_000_000, 0.01),
+        ]
+        candles = {
+            "FASTUSDT": _candles_with_tail([100.0, 130.0, 150.0, 180.0], latest_volume=80.0),
+            "WILDUSDT": _candles_with_tail([100.0, 80.0, 70.0, 55.0], latest_volume=80.0),
+            "BTCUSDT": _candles_with_tail([100.0, 100.5, 100.8, 101.0], latest_volume=12.0),
+            "ETHUSDT": _candles_with_tail([100.0, 100.4, 100.7, 101.0], latest_volume=12.0),
+            "BNBUSDT": _candles_with_tail([100.0, 100.3, 100.5, 100.8], latest_volume=12.0),
+        }
+
+        candidates = build_candidates(cfg, filters, tickers, candles)
+
+        self.assertEqual([candidate.symbol for candidate in candidates], ["BTCUSDT", "ETHUSDT", "BNBUSDT"])
 
     def test_build_candidates_calculates_metrics_sorts_and_applies_limit(self):
         cfg = replace(BotConfig.default(), candidate_limit=3)

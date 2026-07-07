@@ -756,11 +756,13 @@ class IndexDumpLoopFakeClient(LoopFakeClient):
             return [
                 Candle(0, 100.0, 101.0, 99.0, 100.0, 100.0),
                 Candle(60_000, 100.0, 100.0, 92.0, 93.0, 100.0),
+                Candle(120_000, 93.0, 94.0, 92.0, 93.0, 100.0),
             ]
         if symbol == "ETHUSDT":
             return [
                 Candle(0, 100.0, 101.0, 99.0, 100.0, 100.0),
                 Candle(60_000, 100.0, 101.0, 99.0, 100.0, 100.0),
+                Candle(120_000, 100.0, 101.0, 99.0, 100.0, 100.0),
             ]
         return [Candle(int(row[0]), row[1], row[2], row[3], row[4], row[5]) for row in _breakout_replay_candles()[:-1]]
 
@@ -825,6 +827,7 @@ class WeakShortLoopFakeClient(LoopFakeClient):
             return [
                 Candle(0, 100.0, 101.0, 99.0, 100.0, 100.0),
                 Candle(60_000, 100.0, 100.0, 97.0, 98.0, 100.0),
+                Candle(120_000, 98.0, 99.0, 97.0, 98.0, 100.0),
             ]
         rows = [[i, 100.0, 101.0, 99.0, 100.0, 100.0] for i in range(70)]
         rows.append([70, 100.0, 101.0, 88.0, 89.0, 1000.0])
@@ -847,6 +850,7 @@ class DownsideRiskShortLoopFakeClient(WeakShortLoopFakeClient):
             return [
                 Candle(0, 100.0, 102.0, 99.0, 100.0, 100.0),
                 Candle(60_000, 100.0, 100.0, 90.0, 92.0, 100.0),
+                Candle(120_000, 92.0, 93.0, 91.0, 92.0, 100.0),
             ]
         return super().klines(symbol, interval, limit)
 

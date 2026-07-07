@@ -8,7 +8,8 @@ live_kline_workers: 6
 medium_term_interval: 4h
 medium_term_kline_limit: 90
 medium_term_candidate_limit: 20
-symbols_exclude: [BTCUSDT, ETHUSDT]
+symbols_exclude: []
+pinned_symbols: [BTCUSDT, ETHUSDT, BNBUSDT]
 min_24h_quote_volume_usdt: 15000000
 candidate_limit: 30
 min_entry_score: 70
