@@ -38,7 +38,7 @@ def _regime_aligned(signal: TradeSignal, market_regime: str) -> bool:
         if market_regime == "UPSIDE_SQUEEZE":
             return signal.entry_mode == "BREAK_RETEST" and _grade_meets(signal.score.grade, "A")
         return market_regime == "STRONG"
-    return market_regime == "WEAK"
+    return market_regime in {"WEAK", "DOWNSIDE_RISK"}
 
 
 def _grade_meets(actual: str, minimum: str) -> bool:

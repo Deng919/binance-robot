@@ -90,6 +90,12 @@ class JournalReportStrategyTests(unittest.TestCase):
         self.assertFalse(should_enter_signal_for_regime(cfg, signal, "RANGE"))
         self.assertFalse(should_enter_signal_for_regime(cfg, signal, "WEAK"))
 
+    def test_strategy_allows_short_signal_during_downside_risk(self):
+        cfg = BotConfig.default()
+        signal = TradeSignal("DOGEUSDT", "SHORT", ScoreBreakdown(90, "A"), "DIRECT_BREAKOUT", 1.0, 1.1)
+
+        self.assertTrue(should_enter_signal_for_regime(cfg, signal, "DOWNSIDE_RISK"))
+
     def test_strategy_rejects_low_grade_break_retest_when_configured(self):
         cfg = BotConfig.default()
         b_retest = TradeSignal("DOGEUSDT", "LONG", ScoreBreakdown(75, "B"), "BREAK_RETEST", 1.0, 0.9)

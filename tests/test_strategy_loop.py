@@ -327,6 +327,29 @@ class StrategyLoopTests(unittest.TestCase):
         open_position = next(row["data"] for row in rows if row["type"] == "open_position")
         self.assertEqual(open_position["direction"], "SHORT")
 
+    def test_paper_strategy_loop_auto_direction_opens_short_in_downside_risk(self):
+        cfg = replace(
+            BotConfig.default(),
+            scan_interval_seconds=0,
+            timeout_max_minutes=999,
+            min_entry_score=45,
+            a_grade_score=65,
+            b_grade_score=45,
+            min_stop_cost_ratio=0.0,
+        )
+        client = DownsideRiskShortLoopFakeClient()
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = JsonlJournal(Path(tmp) / "events.jsonl")
+
+            summary = run_paper_strategy_loop(cfg, client, journal, iterations=1, direction="AUTO", sleep_fn=lambda _: None)
+            rows = list(journal.read_events())
+
+        self.assertEqual(summary["opened"], 1)
+        market_state = next(row["data"] for row in rows if row["type"] == "market_state")
+        self.assertEqual(market_state["market_regime"], "DOWNSIDE_RISK")
+        open_position = next(row["data"] for row in rows if row["type"] == "open_position")
+        self.assertEqual(open_position["direction"], "SHORT")
+
     def test_update_open_positions_partially_takes_profit_and_sets_breakeven_stop(self):
         cfg = replace(
             BotConfig.default(),
@@ -763,6 +786,16 @@ class WeakShortLoopFakeClient(LoopFakeClient):
             "long_short_ratio": 0.8,
             "is_basket_leader": True,
         }
+
+
+class DownsideRiskShortLoopFakeClient(WeakShortLoopFakeClient):
+    def klines(self, symbol, interval, limit):
+        if symbol in {"BTCUSDT", "ETHUSDT"}:
+            return [
+                Candle(0, 100.0, 102.0, 99.0, 100.0, 100.0),
+                Candle(60_000, 100.0, 100.0, 90.0, 92.0, 100.0),
+            ]
+        return super().klines(symbol, interval, limit)
 
 
 class ConcurrentMetricsFakeClient:
