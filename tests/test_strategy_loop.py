@@ -599,6 +599,59 @@ class StrategyLoopTests(unittest.TestCase):
         signal = next(row["data"] for row in rows if row["type"] == "signal")
         self.assertEqual(signal["score"]["factors"]["market_regime"], -10.0)
 
+    def test_paper_strategy_loop_rejects_signal_when_medium_term_filter_unfavorable(self):
+        cfg = replace(
+            BotConfig.default(),
+            scan_interval_seconds=0,
+            market_data_interval="1h",
+            market_data_limit=72,
+            medium_term_interval="4h",
+            medium_term_kline_limit=90,
+            enable_medium_term_filter=True,
+            min_entry_score=45,
+            a_grade_score=65,
+            b_grade_score=45,
+            min_stop_cost_ratio=0.0,
+            timeout_max_minutes=999,
+        )
+        client = MediumTermFilterLoopFakeClient(favorable=False)
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = JsonlJournal(Path(tmp) / "events.jsonl")
+
+            summary = run_paper_strategy_loop(cfg, client, journal, iterations=1, direction="LONG", sleep_fn=lambda _: None)
+            rows = list(journal.read_events())
+
+        self.assertEqual(summary["opened"], 0)
+        self.assertIn(("DOGEUSDT", "4h"), client.kline_requests)
+        rejects = [row for row in rows if row["type"] == "signal_reject"]
+        self.assertTrue(any(row["data"]["reason"] == "medium_term_filter_not_favorable" for row in rejects))
+
+    def test_paper_strategy_loop_allows_signal_when_medium_term_filter_favorable(self):
+        cfg = replace(
+            BotConfig.default(),
+            scan_interval_seconds=0,
+            market_data_interval="1h",
+            market_data_limit=72,
+            medium_term_interval="4h",
+            medium_term_kline_limit=90,
+            enable_medium_term_filter=True,
+            min_entry_score=45,
+            a_grade_score=65,
+            b_grade_score=45,
+            min_stop_cost_ratio=0.0,
+            timeout_max_minutes=999,
+        )
+        client = MediumTermFilterLoopFakeClient(favorable=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = JsonlJournal(Path(tmp) / "events.jsonl")
+
+            summary = run_paper_strategy_loop(cfg, client, journal, iterations=1, direction="LONG", sleep_fn=lambda _: None)
+            rows = list(journal.read_events())
+
+        self.assertEqual(summary["opened"], 1)
+        open_position = next(row["data"] for row in rows if row["type"] == "open_position")
+        self.assertEqual(open_position["symbol"], "DOGEUSDT")
+
 
 class LoopFakeClient:
     def __init__(self):
@@ -812,6 +865,26 @@ class ConcurrentMetricsFakeClient:
         with self.lock:
             self.active -= 1
         return {"oi_change": 0.01}
+
+
+class MediumTermFilterLoopFakeClient(LoopFakeClient):
+    def __init__(self, favorable):
+        super().__init__()
+        self.favorable = favorable
+        self.kline_requests = []
+
+    def klines(self, symbol, interval, limit):
+        self.kline_requests.append((symbol, interval))
+        if interval == "4h":
+            closes = [100 + i for i in range(90)] if self.favorable else [200 - i for i in range(90)]
+            return [
+                Candle(index * 4 * 60 * 60_000, close, close * 1.01, close * 0.99, close, 1000 + index)
+                for index, close in enumerate(closes)
+            ]
+        return [
+            Candle(int(row[0]) * 60 * 60_000, row[1], row[2], row[3], row[4], row[5])
+            for row in _breakout_replay_candles()
+        ]
 
 
 if __name__ == "__main__":

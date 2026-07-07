@@ -44,6 +44,12 @@ _DEFAULT_STRATEGIES = (
         label="保守动量",
         config_path="config.experiment-conservative-momentum.yaml",
     ),
+    ExperimentStrategy(
+        name="medium_term_trend",
+        label="中期趋势",
+        config_path="config.paper-medium-term.yaml",
+        direction="LONG",
+    ),
 )
 
 

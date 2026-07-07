@@ -23,7 +23,7 @@ from bot.journal import JsonlJournal
 from bot.market_data import load_live_market
 from bot.market_data import tradable_symbols
 from bot.market_regime import classify_market_regime
-from bot.medium_term import rank_medium_term_candidates
+from bot.medium_term import MediumTermAnalysis, analyze_medium_term_candidate, rank_medium_term_candidates
 from bot.models import Candle, Candidate, Direction, MarketSnapshot, Position, SymbolFilter, TradeSignal
 from bot.narrative_basket import mark_basket_leaders
 from bot.paper_broker import PaperBroker
@@ -226,12 +226,15 @@ def run_paper_strategy_loop(
         candidates = build_candidates(cfg, filters, tickers, signal_candles_by_symbol)
         candidates = _enrich_live_candidates(cfg, client, candidates)
         market_regime = _infer_live_market_regime(cfg, client, candidates, signal_candles_by_symbol, tickers)
+        medium_term_by_symbol = _medium_term_analysis_for_candidates(cfg, client, tickers, candidates)
         journal.write_event(
             "market_state",
             {
                 "market_regime": market_regime,
                 "candidate_count": len(candidates),
                 "direction": direction,
+                "medium_term_filter": bool(getattr(cfg, "enable_medium_term_filter", False)),
+                "medium_term_count": len(medium_term_by_symbol),
             },
         )
         risk_equity = broker.mark_to_market_equity(_latest_mark_prices(candles_by_symbol))
@@ -276,6 +279,18 @@ def run_paper_strategy_loop(
             reject_reason = signal_reject_reason(cfg, signal, market_regime)
             if reject_reason is not None:
                 journal.write_event("signal_reject", _signal_reject_event(signal, market_regime, reject_reason))
+                continue
+            medium_reject = _medium_term_filter_reject_reason(cfg, signal, medium_term_by_symbol.get(candidate.symbol))
+            if medium_reject is not None:
+                journal.write_event(
+                    "signal_reject",
+                    _signal_reject_event(
+                        signal,
+                        market_regime,
+                        medium_reject,
+                        medium_term=medium_term_by_symbol.get(candidate.symbol),
+                    ),
+                )
                 continue
             if not risk.can_open_new_position(risk_equity, list(broker.positions.values()), day_bucket=risk.day_bucket):
                 journal.write_event("risk_reject", {"symbol": candidate.symbol, "reason": "risk_circuit_or_position_limit"})
@@ -360,8 +375,13 @@ def _candidate_event(candidate: Candidate) -> dict[str, Any]:
     }
 
 
-def _signal_reject_event(signal: TradeSignal, market_regime: str | None, reason: str) -> dict[str, Any]:
-    return {
+def _signal_reject_event(
+    signal: TradeSignal,
+    market_regime: str | None,
+    reason: str,
+    medium_term: MediumTermAnalysis | None = None,
+) -> dict[str, Any]:
+    event = {
         "symbol": signal.symbol,
         "reason": reason,
         "entry_mode": signal.entry_mode,
@@ -369,6 +389,14 @@ def _signal_reject_event(signal: TradeSignal, market_regime: str | None, reason:
         "score": signal.score.total,
         "market_regime": market_regime,
     }
+    if medium_term is not None:
+        event["medium_term"] = {
+            "trend_score": medium_term.trend_score,
+            "risk_score": medium_term.risk_score,
+            "total_score": medium_term.total_score,
+            "action": medium_term.action,
+        }
+    return event
 
 
 def _apply_candidate_metrics(candidates: list[Candidate], metrics_by_symbol: Any) -> list[Candidate]:
@@ -462,6 +490,63 @@ def _live_candidate_metrics(client: Any, symbol: str) -> dict[str, Any]:
     except Exception:
         return {}
     return metrics if isinstance(metrics, dict) else {}
+
+
+def _medium_term_analysis_for_candidates(
+    cfg: BotConfig,
+    client: Any,
+    tickers: list[MarketSnapshot],
+    candidates: list[Candidate],
+) -> dict[str, MediumTermAnalysis]:
+    if not bool(getattr(cfg, "enable_medium_term_filter", False)) or not candidates:
+        return {}
+    snapshots = {ticker.symbol: ticker for ticker in tickers}
+    symbols = [candidate.symbol for candidate in candidates if candidate.symbol in snapshots]
+    if not symbols:
+        return {}
+    max_workers = min(max(1, int(getattr(cfg, "live_kline_workers", 1))), len(symbols))
+    if max_workers <= 1:
+        results = [
+            (symbol, _safe_klines(client, symbol, cfg.medium_term_interval, cfg.medium_term_kline_limit))
+            for symbol in symbols
+        ]
+    else:
+        with ThreadPoolExecutor(max_workers=max_workers) as executor:
+            results = list(
+                executor.map(
+                    lambda symbol: (symbol, _safe_klines(client, symbol, cfg.medium_term_interval, cfg.medium_term_kline_limit)),
+                    symbols,
+                )
+            )
+
+    analyses: dict[str, MediumTermAnalysis] = {}
+    for symbol, candles in results:
+        snapshot = snapshots.get(symbol)
+        if snapshot is None or len(candles) < 30:
+            continue
+        analyses[symbol] = analyze_medium_term_candidate(snapshot, candles)
+    return analyses
+
+
+def _medium_term_filter_reject_reason(
+    cfg: BotConfig,
+    signal: TradeSignal,
+    analysis: MediumTermAnalysis | None,
+) -> str | None:
+    if not bool(getattr(cfg, "enable_medium_term_filter", False)):
+        return None
+    if analysis is None:
+        return "medium_term_missing"
+    if signal.direction != "LONG":
+        return "medium_term_short_not_supported"
+    if (
+        analysis.action != "FAVORABLE"
+        or analysis.total_score < int(getattr(cfg, "medium_term_min_total_score", 70))
+        or analysis.trend_score < int(getattr(cfg, "medium_term_min_trend_score", 60))
+        or analysis.risk_score < int(getattr(cfg, "medium_term_min_risk_score", 55))
+    ):
+        return "medium_term_filter_not_favorable"
+    return None
 
 
 def _closed_signal_candles_by_symbol(candles_by_symbol: dict[str, list[Candle]]) -> dict[str, list[Candle]]:

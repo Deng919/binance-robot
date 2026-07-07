@@ -69,6 +69,10 @@ class ConfigTests(unittest.TestCase):
                         "medium_term_interval: 1d",
                         "medium_term_kline_limit: 120",
                         "medium_term_candidate_limit: 12",
+                        "enable_medium_term_filter: true",
+                        "medium_term_min_total_score: 72",
+                        "medium_term_min_trend_score: 62",
+                        "medium_term_min_risk_score: 58",
                         "min_breakout_buffer_pct: 0.002",
                         "min_stop_cost_ratio: 5",
                         "min_direct_breakout_close_position: 0.7",
@@ -110,6 +114,10 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(cfg.medium_term_interval, "1d")
         self.assertEqual(cfg.medium_term_kline_limit, 120)
         self.assertEqual(cfg.medium_term_candidate_limit, 12)
+        self.assertTrue(cfg.enable_medium_term_filter)
+        self.assertEqual(cfg.medium_term_min_total_score, 72)
+        self.assertEqual(cfg.medium_term_min_trend_score, 62)
+        self.assertEqual(cfg.medium_term_min_risk_score, 58)
         self.assertEqual(cfg.min_breakout_buffer_pct, 0.002)
         self.assertEqual(cfg.min_stop_cost_ratio, 5.0)
         self.assertEqual(cfg.min_direct_breakout_close_position, 0.7)
@@ -170,6 +178,7 @@ class ConfigTests(unittest.TestCase):
         retest = load_config("config.experiment-break-retest.yaml")
         range_reversion = load_config("config.experiment-range-reversion.yaml")
         conservative = load_config("config.experiment-conservative-momentum.yaml")
+        medium = load_config("config.paper-medium-term.yaml")
 
         self.assertTrue(trend.entry_mode_direct_breakout)
         self.assertFalse(trend.entry_mode_break_retest)
@@ -182,6 +191,10 @@ class ConfigTests(unittest.TestCase):
         self.assertTrue(range_reversion.enable_range_reversion_entry)
         self.assertGreaterEqual(conservative.min_entry_score, trend.min_entry_score)
         self.assertGreater(conservative.min_stop_cost_ratio, trend.min_stop_cost_ratio)
+        self.assertEqual(medium.market_data_interval, "1h")
+        self.assertTrue(medium.enable_medium_term_filter)
+        self.assertFalse(medium.enable_range_reversion_entry)
+        self.assertEqual(medium.timeout_max_minutes, 4320)
         self.assertEqual(trend.initial_equity_usdt, 20.0)
         self.assertEqual(retest.candidate_limit, 60)
         self.assertEqual(range_reversion.symbols_exclude, ["BTCUSDT", "ETHUSDT"])

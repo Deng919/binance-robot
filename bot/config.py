@@ -17,6 +17,10 @@ class BotConfig:
     medium_term_interval: str
     medium_term_kline_limit: int
     medium_term_candidate_limit: int
+    enable_medium_term_filter: bool
+    medium_term_min_total_score: int
+    medium_term_min_trend_score: int
+    medium_term_min_risk_score: int
     symbols_exclude: list[str]
     min_24h_quote_volume_usdt: float
     candidate_limit: int
@@ -87,6 +91,10 @@ class BotConfig:
             medium_term_interval="4h",
             medium_term_kline_limit=90,
             medium_term_candidate_limit=20,
+            enable_medium_term_filter=False,
+            medium_term_min_total_score=70,
+            medium_term_min_trend_score=60,
+            medium_term_min_risk_score=55,
             symbols_exclude=["BTCUSDT", "ETHUSDT"],
             min_24h_quote_volume_usdt=25_000_000.0,
             candidate_limit=20,

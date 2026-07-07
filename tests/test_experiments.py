@@ -25,10 +25,12 @@ class ExperimentTests(unittest.TestCase):
                 "break_retest",
                 "range_reversion",
                 "conservative_momentum",
+                "medium_term_trend",
             ],
         )
-        self.assertEqual(len({row.config_path for row in rows}), 4)
-        self.assertTrue(all(row.direction == "AUTO" for row in rows))
+        self.assertEqual(len({row.config_path for row in rows}), 5)
+        self.assertEqual(rows[-1].direction, "LONG")
+        self.assertTrue(all(row.direction == "AUTO" for row in rows[:-1]))
 
     def test_select_experiment_strategies_rejects_unknown_name(self):
         with self.assertRaisesRegex(ValueError, "unknown experiment strategy"):
