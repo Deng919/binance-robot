@@ -1,11 +1,12 @@
 import json
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 
 from bot.config import BotConfig
-from bot.medium_term import rank_medium_term_candidates
-from bot.models import Candle, MarketSnapshot, SymbolFilter
+from bot.medium_term import analyze_medium_term_candidate, build_medium_term_entry_signal, rank_medium_term_candidates
+from bot.models import Candidate, Candle, MarketSnapshot, SymbolFilter
 from bot.runner import run_medium_term_replay_file
 
 
@@ -56,6 +57,43 @@ class MediumTermTests(unittest.TestCase):
         self.assertEqual(rows[0]["symbol"], "ALPHAUSDT")
         self.assertEqual(rows[0]["action"], "FAVORABLE")
         self.assertIn("medium_change", rows[0]["metrics"])
+
+    def test_medium_term_entry_signal_accepts_pullback_reclaim(self):
+        cfg = replace(
+            BotConfig.default(),
+            enable_medium_term_entry=True,
+            min_entry_score=60,
+            b_grade_score=60,
+            a_grade_score=75,
+            atr_stop_multiplier=2.0,
+        )
+        snapshot = MarketSnapshot("ALPHAUSDT", 142.0, 90_000_000, 0.04)
+        candles = _candles_from_closes(
+            [100 + i * 0.6 for i in range(78)]
+            + [145.0, 142.0, 138.0, 134.0, 130.0, 126.0, 142.0]
+        )
+        analysis = analyze_medium_term_candidate(snapshot, candles)
+        candidate = Candidate("ALPHAUSDT", 142.0, 90_000_000, 0.01, 0.03, 1.2, 0.02)
+
+        signal = build_medium_term_entry_signal(cfg, candidate, analysis, candles)
+
+        self.assertEqual(signal.entry_mode, "MEDIUM_TERM_PULLBACK")
+        self.assertEqual(signal.direction, "LONG")
+        self.assertGreaterEqual(signal.score.total, cfg.min_entry_score)
+        self.assertLess(signal.stop_price, signal.entry_price)
+        self.assertEqual(signal.entry_price, candles[-1].close)
+        self.assertIn("medium_term_trend", signal.score.factors)
+
+    def test_medium_term_entry_signal_waits_when_no_pullback_reclaim(self):
+        cfg = replace(BotConfig.default(), enable_medium_term_entry=True)
+        snapshot = MarketSnapshot("ALPHAUSDT", 160.0, 90_000_000, 0.10)
+        candles = _candles_from_closes([100 + i for i in range(90)])
+        analysis = analyze_medium_term_candidate(snapshot, candles)
+        candidate = Candidate("ALPHAUSDT", 160.0, 90_000_000, 0.01, 0.03, 1.2, 0.02)
+
+        signal = build_medium_term_entry_signal(cfg, candidate, analysis, candles)
+
+        self.assertEqual(signal.entry_mode, "NONE")
 
 
 def _medium_replay_payload():

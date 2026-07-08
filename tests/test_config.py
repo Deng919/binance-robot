@@ -29,6 +29,10 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(cfg.medium_term_interval, "4h")
         self.assertEqual(cfg.medium_term_kline_limit, 90)
         self.assertEqual(cfg.medium_term_candidate_limit, 20)
+        self.assertFalse(cfg.enable_medium_term_entry)
+        self.assertEqual(cfg.medium_term_entry_pullback_lookback, 6)
+        self.assertEqual(cfg.medium_term_entry_max_pullback_sma_pct, 0.025)
+        self.assertEqual(cfg.medium_term_entry_min_reclaim_sma_pct, 0.001)
         self.assertEqual(cfg.min_breakout_buffer_pct, 0.001)
         self.assertEqual(cfg.min_stop_cost_ratio, 4.0)
         self.assertEqual(cfg.min_direct_breakout_close_position, 0.65)
@@ -75,6 +79,10 @@ class ConfigTests(unittest.TestCase):
                         "medium_term_min_total_score: 72",
                         "medium_term_min_trend_score: 62",
                         "medium_term_min_risk_score: 58",
+                        "enable_medium_term_entry: true",
+                        "medium_term_entry_pullback_lookback: 8",
+                        "medium_term_entry_max_pullback_sma_pct: 0.03",
+                        "medium_term_entry_min_reclaim_sma_pct: 0.002",
                         "min_breakout_buffer_pct: 0.002",
                         "min_stop_cost_ratio: 5",
                         "min_direct_breakout_close_position: 0.7",
@@ -121,6 +129,10 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(cfg.medium_term_min_total_score, 72)
         self.assertEqual(cfg.medium_term_min_trend_score, 62)
         self.assertEqual(cfg.medium_term_min_risk_score, 58)
+        self.assertTrue(cfg.enable_medium_term_entry)
+        self.assertEqual(cfg.medium_term_entry_pullback_lookback, 8)
+        self.assertEqual(cfg.medium_term_entry_max_pullback_sma_pct, 0.03)
+        self.assertEqual(cfg.medium_term_entry_min_reclaim_sma_pct, 0.002)
         self.assertEqual(cfg.min_breakout_buffer_pct, 0.002)
         self.assertEqual(cfg.min_stop_cost_ratio, 5.0)
         self.assertEqual(cfg.min_direct_breakout_close_position, 0.7)
@@ -196,6 +208,7 @@ class ConfigTests(unittest.TestCase):
         self.assertGreater(conservative.min_stop_cost_ratio, trend.min_stop_cost_ratio)
         self.assertEqual(medium.market_data_interval, "1h")
         self.assertTrue(medium.enable_medium_term_filter)
+        self.assertTrue(medium.enable_medium_term_entry)
         self.assertFalse(medium.enable_range_reversion_entry)
         self.assertEqual(medium.timeout_max_minutes, 4320)
         self.assertEqual(trend.initial_equity_usdt, 20.0)

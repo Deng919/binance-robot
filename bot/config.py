@@ -21,6 +21,10 @@ class BotConfig:
     medium_term_min_total_score: int
     medium_term_min_trend_score: int
     medium_term_min_risk_score: int
+    enable_medium_term_entry: bool
+    medium_term_entry_pullback_lookback: int
+    medium_term_entry_max_pullback_sma_pct: float
+    medium_term_entry_min_reclaim_sma_pct: float
     symbols_exclude: list[str]
     pinned_symbols: list[str]
     min_24h_quote_volume_usdt: float
@@ -96,6 +100,10 @@ class BotConfig:
             medium_term_min_total_score=70,
             medium_term_min_trend_score=60,
             medium_term_min_risk_score=55,
+            enable_medium_term_entry=False,
+            medium_term_entry_pullback_lookback=6,
+            medium_term_entry_max_pullback_sma_pct=0.025,
+            medium_term_entry_min_reclaim_sma_pct=0.001,
             symbols_exclude=[],
             pinned_symbols=["BTCUSDT", "ETHUSDT", "BNBUSDT"],
             min_24h_quote_volume_usdt=25_000_000.0,

@@ -8,6 +8,10 @@ live_kline_workers: 8
 medium_term_interval: 4h
 medium_term_kline_limit: 90
 medium_term_candidate_limit: 20
+enable_medium_term_entry: false
+medium_term_entry_pullback_lookback: 6
+medium_term_entry_max_pullback_sma_pct: 0.025
+medium_term_entry_min_reclaim_sma_pct: 0.001
 symbols_exclude: []
 pinned_symbols: [BTCUSDT, ETHUSDT, BNBUSDT]
 min_24h_quote_volume_usdt: 25000000

@@ -23,7 +23,12 @@ from bot.journal import JsonlJournal
 from bot.market_data import load_live_market
 from bot.market_data import tradable_symbols
 from bot.market_regime import classify_market_regime
-from bot.medium_term import MediumTermAnalysis, analyze_medium_term_candidate, rank_medium_term_candidates
+from bot.medium_term import (
+    MediumTermAnalysis,
+    analyze_medium_term_candidate,
+    build_medium_term_entry_signal,
+    rank_medium_term_candidates,
+)
 from bot.models import Candle, Candidate, Direction, MarketSnapshot, Position, SymbolFilter, TradeSignal
 from bot.narrative_basket import mark_basket_leaders
 from bot.paper_broker import PaperBroker
@@ -226,7 +231,8 @@ def run_paper_strategy_loop(
         candidates = build_candidates(cfg, filters, tickers, signal_candles_by_symbol)
         candidates = _enrich_live_candidates(cfg, client, candidates)
         market_regime = _infer_live_market_regime(cfg, client, candidates, signal_candles_by_symbol, tickers)
-        medium_term_by_symbol = _medium_term_analysis_for_candidates(cfg, client, tickers, candidates)
+        medium_term_context_by_symbol = _medium_term_context_for_candidates(cfg, client, tickers, candidates)
+        medium_term_by_symbol = {symbol: context[0] for symbol, context in medium_term_context_by_symbol.items()}
         journal.write_event(
             "market_state",
             {
@@ -273,14 +279,29 @@ def run_paper_strategy_loop(
                 continue
             journal.write_event("candidate", _candidate_event(candidate))
             summary["candidates"] += 1
-            signal = _first_tradeable_signal(cfg, candidate, candles, direction, market_regime)
+            if bool(getattr(cfg, "enable_medium_term_entry", False)):
+                medium_context = medium_term_context_by_symbol.get(candidate.symbol)
+                signal = build_medium_term_entry_signal(
+                    cfg,
+                    candidate,
+                    medium_context[0] if medium_context is not None else None,
+                    medium_context[1] if medium_context is not None else [],
+                )
+                signal_market_regime = None
+            else:
+                signal = _first_tradeable_signal(cfg, candidate, candles, direction, market_regime)
+                signal_market_regime = market_regime
             journal.write_event("signal", asdict(signal))
             summary["signals"] += 1
-            reject_reason = signal_reject_reason(cfg, signal, market_regime)
+            reject_reason = signal_reject_reason(cfg, signal, signal_market_regime)
             if reject_reason is not None:
                 journal.write_event("signal_reject", _signal_reject_event(signal, market_regime, reject_reason))
                 continue
-            medium_reject = _medium_term_filter_reject_reason(cfg, signal, medium_term_by_symbol.get(candidate.symbol))
+            medium_reject = (
+                None
+                if bool(getattr(cfg, "enable_medium_term_entry", False))
+                else _medium_term_filter_reject_reason(cfg, signal, medium_term_by_symbol.get(candidate.symbol))
+            )
             if medium_reject is not None:
                 journal.write_event(
                     "signal_reject",
@@ -498,6 +519,18 @@ def _medium_term_analysis_for_candidates(
     tickers: list[MarketSnapshot],
     candidates: list[Candidate],
 ) -> dict[str, MediumTermAnalysis]:
+    return {
+        symbol: context[0]
+        for symbol, context in _medium_term_context_for_candidates(cfg, client, tickers, candidates).items()
+    }
+
+
+def _medium_term_context_for_candidates(
+    cfg: BotConfig,
+    client: Any,
+    tickers: list[MarketSnapshot],
+    candidates: list[Candidate],
+) -> dict[str, tuple[MediumTermAnalysis, list[Candle]]]:
     if not bool(getattr(cfg, "enable_medium_term_filter", False)) or not candidates:
         return {}
     snapshots = {ticker.symbol: ticker for ticker in tickers}
@@ -519,13 +552,13 @@ def _medium_term_analysis_for_candidates(
                 )
             )
 
-    analyses: dict[str, MediumTermAnalysis] = {}
+    contexts: dict[str, tuple[MediumTermAnalysis, list[Candle]]] = {}
     for symbol, candles in results:
         snapshot = snapshots.get(symbol)
         if snapshot is None or len(candles) < 30:
             continue
-        analyses[symbol] = analyze_medium_term_candidate(snapshot, candles)
-    return analyses
+        contexts[symbol] = (analyze_medium_term_candidate(snapshot, candles), candles)
+    return contexts
 
 
 def _medium_term_filter_reject_reason(

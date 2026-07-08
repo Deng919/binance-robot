@@ -12,6 +12,10 @@ enable_medium_term_filter: true
 medium_term_min_total_score: 70
 medium_term_min_trend_score: 60
 medium_term_min_risk_score: 55
+enable_medium_term_entry: true
+medium_term_entry_pullback_lookback: 6
+medium_term_entry_max_pullback_sma_pct: 0.025
+medium_term_entry_min_reclaim_sma_pct: 0.001
 symbols_exclude: []
 pinned_symbols: [BTCUSDT, ETHUSDT, BNBUSDT]
 min_24h_quote_volume_usdt: 50000000

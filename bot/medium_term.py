@@ -5,9 +5,9 @@ from statistics import pstdev
 from typing import Literal
 
 from bot.config import BotConfig
-from bot.indicators import percent_change
+from bot.indicators import atr, percent_change
 from bot.market_data import tradable_symbols
-from bot.models import Candle, MarketSnapshot, SymbolFilter
+from bot.models import Candidate, Candle, MarketSnapshot, ScoreBreakdown, SymbolFilter, TradeSignal
 
 
 MediumTermAction = Literal["FAVORABLE", "WATCH", "AVOID"]
@@ -95,6 +95,30 @@ def analyze_medium_term_candidate(snapshot: MarketSnapshot, candles: list[Candle
     )
 
 
+def build_medium_term_entry_signal(
+    cfg: BotConfig,
+    candidate: Candidate,
+    analysis: MediumTermAnalysis | None,
+    candles: list[Candle],
+) -> TradeSignal:
+    entry_price = candles[-1].close if candles else candidate.last_price
+    stop_price = _medium_term_stop_price(cfg, entry_price, candles)
+    score = _medium_term_score(cfg, analysis)
+    entry_mode = (
+        "MEDIUM_TERM_PULLBACK"
+        if _medium_term_entry_ready(cfg, analysis, candles)
+        else "NONE"
+    )
+    return TradeSignal(
+        symbol=candidate.symbol,
+        direction="LONG",
+        score=score,
+        entry_mode=entry_mode,
+        entry_price=entry_price,
+        stop_price=stop_price,
+    )
+
+
 def _action(total_score: int, trend_score: int, risk_score: int) -> MediumTermAction:
     if total_score >= 70 and trend_score >= 60 and risk_score >= 55:
         return "FAVORABLE"
@@ -118,3 +142,69 @@ def _return_volatility(closes: list[float]) -> float:
 
 def _clamp_int(value: float, low: int, high: int) -> int:
     return int(round(max(low, min(high, value))))
+
+
+def _medium_term_entry_ready(
+    cfg: BotConfig,
+    analysis: MediumTermAnalysis | None,
+    candles: list[Candle],
+) -> bool:
+    if not bool(getattr(cfg, "enable_medium_term_entry", False)):
+        return False
+    if analysis is None or not _medium_term_thresholds_pass(cfg, analysis):
+        return False
+    lookback = max(2, int(getattr(cfg, "medium_term_entry_pullback_lookback", 6)))
+    if len(candles) < lookback + 2:
+        return False
+    fast_sma = float(analysis.metrics.get("fast_sma", 0.0))
+    slow_sma = float(analysis.metrics.get("slow_sma", 0.0))
+    if fast_sma <= 0 or slow_sma <= 0 or fast_sma <= slow_sma:
+        return False
+    latest = candles[-1]
+    previous = candles[-2]
+    recent = candles[-lookback - 1 : -1]
+    max_pullback_pct = max(0.0, float(getattr(cfg, "medium_term_entry_max_pullback_sma_pct", 0.025)))
+    min_reclaim_pct = max(0.0, float(getattr(cfg, "medium_term_entry_min_reclaim_sma_pct", 0.001)))
+    min_pullback_under_sma_pct = min(max_pullback_pct, 0.01)
+    pulled_back_to_sma = any(candle.close <= fast_sma * (1.0 - min_pullback_under_sma_pct) for candle in recent)
+    reclaimed_fast_sma = latest.close >= fast_sma * (1.0 + min_reclaim_pct)
+    turning_up = latest.close > previous.close
+    return pulled_back_to_sma and reclaimed_fast_sma and turning_up
+
+
+def _medium_term_thresholds_pass(cfg: BotConfig, analysis: MediumTermAnalysis) -> bool:
+    return (
+        analysis.action == "FAVORABLE"
+        and analysis.total_score >= int(getattr(cfg, "medium_term_min_total_score", 70))
+        and analysis.trend_score >= int(getattr(cfg, "medium_term_min_trend_score", 60))
+        and analysis.risk_score >= int(getattr(cfg, "medium_term_min_risk_score", 55))
+    )
+
+
+def _medium_term_score(cfg: BotConfig, analysis: MediumTermAnalysis | None) -> ScoreBreakdown:
+    total = analysis.total_score if analysis is not None else 0
+    if total >= cfg.a_grade_score:
+        grade = "A"
+    elif total >= cfg.b_grade_score:
+        grade = "B"
+    elif total >= 60:
+        grade = "C"
+    else:
+        grade = "IGNORE"
+    factors = {}
+    if analysis is not None:
+        factors = {
+            "medium_term_trend": float(analysis.trend_score),
+            "medium_term_risk": float(analysis.risk_score),
+            "medium_term_total": float(analysis.total_score),
+        }
+    return ScoreBreakdown(total=total, grade=grade, factors=factors)
+
+
+def _medium_term_stop_price(cfg: BotConfig, entry_price: float, candles: list[Candle]) -> float:
+    if entry_price <= 0:
+        return 0.0
+    current_atr = atr(candles, cfg.atr_lookback)
+    stop_distance = max(current_atr * cfg.atr_stop_multiplier, entry_price * 0.02)
+    recent_low = min((candle.low for candle in candles[-max(2, cfg.atr_lookback) :]), default=entry_price)
+    return max(min(entry_price - stop_distance, recent_low * 0.995), entry_price * 0.01)

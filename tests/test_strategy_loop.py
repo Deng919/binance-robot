@@ -652,6 +652,37 @@ class StrategyLoopTests(unittest.TestCase):
         open_position = next(row["data"] for row in rows if row["type"] == "open_position")
         self.assertEqual(open_position["symbol"], "DOGEUSDT")
 
+    def test_paper_strategy_loop_opens_medium_term_pullback_without_short_term_breakout(self):
+        cfg = replace(
+            BotConfig.default(),
+            scan_interval_seconds=0,
+            market_data_interval="1h",
+            market_data_limit=80,
+            medium_term_interval="4h",
+            medium_term_kline_limit=90,
+            enable_medium_term_filter=True,
+            enable_medium_term_entry=True,
+            min_entry_score=58,
+            a_grade_score=72,
+            b_grade_score=58,
+            min_stop_cost_ratio=0.0,
+            max_order_book_spread_pct=0.02,
+            timeout_max_minutes=4320,
+        )
+        client = MediumTermEntryLoopFakeClient()
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = JsonlJournal(Path(tmp) / "events.jsonl")
+
+            summary = run_paper_strategy_loop(cfg, client, journal, iterations=1, direction="LONG", sleep_fn=lambda _: None)
+            rows = list(journal.read_events())
+
+        self.assertEqual(summary["opened"], 1)
+        self.assertIn(("DOGEUSDT", "4h"), client.kline_requests)
+        signal = next(row["data"] for row in rows if row["type"] == "signal" and row["data"]["symbol"] == "DOGEUSDT")
+        self.assertEqual(signal["entry_mode"], "MEDIUM_TERM_PULLBACK")
+        open_position = next(row["data"] for row in rows if row["type"] == "open_position")
+        self.assertEqual(open_position["entry_mode"], "MEDIUM_TERM_PULLBACK")
+
 
 class LoopFakeClient:
     def __init__(self):
@@ -889,6 +920,29 @@ class MediumTermFilterLoopFakeClient(LoopFakeClient):
             Candle(int(row[0]) * 60 * 60_000, row[1], row[2], row[3], row[4], row[5])
             for row in _breakout_replay_candles()
         ]
+
+
+class MediumTermEntryLoopFakeClient(MediumTermFilterLoopFakeClient):
+    def __init__(self):
+        super().__init__(favorable=True)
+
+    def klines(self, symbol, interval, limit):
+        self.kline_requests.append((symbol, interval))
+        if symbol in {"BTCUSDT", "ETHUSDT"}:
+            return [
+                Candle(0, 100.0, 101.0, 99.0, 100.0, 100.0),
+                Candle(60_000, 100.0, 101.0, 99.0, 100.0, 100.0),
+                Candle(120_000, 100.0, 101.0, 99.0, 100.0, 100.0),
+            ]
+        if interval == "4h":
+            closes = [100 + i * 0.6 for i in range(78)] + [145.0, 142.0, 138.0, 134.0, 130.0, 126.0, 142.0]
+            return [
+                Candle(index * 4 * 60 * 60_000, close, close * 1.01, close * 0.99, close, 1000 + index)
+                for index, close in enumerate(closes)
+            ]
+        rows = [[i, 142.0, 143.0, 141.0, 142.0, 100.0] for i in range(75)]
+        rows.append([75, 142.0, 143.0, 141.0, 142.0, 110.0])
+        return [Candle(int(row[0]) * 60 * 60_000, row[1], row[2], row[3], row[4], row[5]) for row in rows]
 
 
 if __name__ == "__main__":
