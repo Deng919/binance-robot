@@ -1,5 +1,5 @@
 mode: paper
-initial_equity_usdt: 20
+initial_equity_usdt: 40
 scan_interval_seconds: 60
 market_data_interval: 5m
 market_data_limit: 70
@@ -12,7 +12,7 @@ symbols_exclude: []
 pinned_symbols: [BTCUSDT, ETHUSDT, BNBUSDT]
 min_24h_quote_volume_usdt: 35000000
 candidate_limit: 60
-min_entry_score: 62
+min_entry_score: 60
 a_grade_score: 74
 b_grade_score: 62
 a_grade_risk_pct: 0.008
@@ -24,18 +24,18 @@ enable_narrative_basket_factor: true
 enable_crowding_filter: true
 entry_mode_direct_breakout: true
 entry_mode_break_retest: true
-min_breakout_buffer_pct: 0.0012
-min_direct_breakout_close_position: 0.7
-max_direct_breakout_wick_pct: 0.3
-min_direct_breakout_volume_ratio: 1.8
+min_breakout_buffer_pct: 0.001
+min_direct_breakout_close_position: 0.65
+max_direct_breakout_wick_pct: 0.4
+min_direct_breakout_volume_ratio: 1.5
 require_strong_regime_alignment: true
-min_break_retest_grade: A
+min_break_retest_grade: B
 max_symbol_stopouts_per_day: 1
 min_stop_cost_ratio: 7
 max_order_book_spread_pct: 0.0008
 extreme_funding_rate_abs: 0.001
 extreme_long_short_ratio: 2.5
-max_concurrent_positions: 1
+max_concurrent_positions: 3
 daily_max_loss_pct: 0.08
 max_leverage: 3
 max_slippage_pct: 0.0025

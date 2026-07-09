@@ -1,5 +1,5 @@
 mode: paper
-initial_equity_usdt: 20
+initial_equity_usdt: 40
 scan_interval_seconds: 60
 market_data_interval: 5m
 market_data_limit: 70
@@ -35,7 +35,7 @@ min_stop_cost_ratio: 6
 max_order_book_spread_pct: 0.001
 extreme_funding_rate_abs: 0.001
 extreme_long_short_ratio: 2.5
-max_concurrent_positions: 1
+max_concurrent_positions: 3
 daily_max_loss_pct: 0.08
 max_leverage: 3
 max_slippage_pct: 0.0025
