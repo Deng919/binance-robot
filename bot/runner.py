@@ -123,7 +123,12 @@ def run_replay_strategy_file(
             if reject_reason is not None:
                 journal.write_event("signal_reject", _signal_reject_event(signal, market_regime, reject_reason))
                 continue
-            if not risk.can_open_new_position(risk_equity, list(broker.positions.values()), day_bucket=risk.day_bucket):
+            if not risk.can_open_new_position(
+                risk_equity,
+                list(broker.positions.values()),
+                day_bucket=risk.day_bucket,
+                direction=signal.direction,
+            ):
                 journal.write_event("risk_reject", {"symbol": candidate.symbol, "reason": "risk_circuit_or_position_limit"})
                 continue
             quantity = risk.size_position(risk_equity, signal, symbol_filter, open_positions=list(broker.positions.values()))
@@ -145,6 +150,7 @@ def run_replay_strategy_file(
                 timestamp=candles[-1].open_time,
                 funding_rate=candidate.funding_rate,
             )
+            risk.mark_position_opened()
             journal.write_event("open_position", asdict(position))
 
     for symbol, position in list(broker.positions.items()):
@@ -313,7 +319,12 @@ def run_paper_strategy_loop(
                     ),
                 )
                 continue
-            if not risk.can_open_new_position(risk_equity, list(broker.positions.values()), day_bucket=risk.day_bucket):
+            if not risk.can_open_new_position(
+                risk_equity,
+                list(broker.positions.values()),
+                day_bucket=risk.day_bucket,
+                direction=signal.direction,
+            ):
                 journal.write_event("risk_reject", {"symbol": candidate.symbol, "reason": "risk_circuit_or_position_limit"})
                 continue
             quantity = risk.size_position(risk_equity, signal, symbol_filter, open_positions=list(broker.positions.values()))
@@ -337,6 +348,7 @@ def run_paper_strategy_loop(
                 funding_rate=candidate.funding_rate,
                 order_book=entry_order_book,
             )
+            risk.mark_position_opened()
             journal.write_event("open_position", asdict(position))
             summary["opened"] += 1
             _save_loop_account_state(cfg, broker, risk, candles_by_symbol, account_state_path, stopout_count_by_symbol_day)
@@ -950,10 +962,11 @@ def _apply_profit_management(
     )
     breakeven_activation_r = max(0.0, float(getattr(cfg, "breakeven_activation_r", 0.0)))
     if not position.breakeven_stop_set and breakeven_activation_r > 0 and favorable_move >= initial_r * breakeven_activation_r:
+        breakeven_price, estimated_cost = _cost_adjusted_breakeven_price(broker, position, latest.open_time)
         if position.direction == "LONG":
-            position.stop_price = max(position.stop_price, entry_basis)
+            position.stop_price = max(position.stop_price, breakeven_price)
         else:
-            position.stop_price = min(position.stop_price, entry_basis)
+            position.stop_price = min(position.stop_price, breakeven_price)
         position.breakeven_stop_set = True
         journal.write_event(
             "position_update",
@@ -962,6 +975,7 @@ def _apply_profit_management(
                 "reason": "breakeven_stop",
                 "stop_price": position.stop_price,
                 "trigger_r": breakeven_activation_r,
+                "estimated_round_trip_cost": estimated_cost,
             },
         )
     take_profit_r = max(0.0, float(getattr(cfg, "partial_take_profit_r", 0.0)))
@@ -995,6 +1009,42 @@ def _apply_profit_management(
 def _position_entry_basis(position: Position) -> float:
     reference_entry = float(position.reference_entry_price or 0.0)
     return reference_entry if reference_entry > 0 else position.entry_price
+
+
+def _cost_adjusted_breakeven_price(
+    broker: PaperBroker,
+    position: Position,
+    timestamp: int,
+) -> tuple[float, float]:
+    quantity = max(0.0, float(position.quantity))
+    entry_basis = _position_entry_basis(position)
+    if quantity <= 0 or entry_basis <= 0:
+        return entry_basis, 0.0
+    entry_cost = max(0.0, position.entry_fee) + max(0.0, position.entry_slippage_cost) + max(0.0, position.entry_spread_cost)
+    side = "SELL" if position.direction == "LONG" else "BUY"
+    price = entry_basis
+    estimated_cost = entry_cost
+    for _ in range(4):
+        exit_fill = broker.cost_model.estimate_fill(
+            symbol=position.symbol,
+            side=side,
+            quantity=quantity,
+            reference_price=max(price, entry_basis * 0.01),
+            order_type=str(getattr(broker.cfg, "exit_order_type", "MARKET")).upper(),
+            order_book=None,
+        )
+        funding_cost = broker.cost_model.estimate_funding_cost(
+            direction=position.direction,
+            quantity=quantity,
+            mark_price=max(price, entry_basis * 0.01),
+            funding_rate=position.funding_rate,
+            opened_at=position.opened_at,
+            closed_at=timestamp,
+        )
+        estimated_cost = entry_cost + exit_fill.fee + exit_fill.spread_cost + exit_fill.slippage_cost + max(0.0, funding_cost)
+        offset = estimated_cost / quantity
+        price = entry_basis + offset if position.direction == "LONG" else max(entry_basis - offset, entry_basis * 0.01)
+    return price, estimated_cost
 
 
 def _safe_order_book(client: Any | None, symbol: str) -> Any:
@@ -1048,6 +1098,9 @@ def _restore_loop_account_state(
     consecutive = risk_state.get("consecutive_losses")
     if isinstance(consecutive, int):
         risk.consecutive_losses = max(0, consecutive)
+    entries_today = risk_state.get("entries_today")
+    if isinstance(entries_today, int):
+        risk.entries_today = max(0, entries_today)
     for row in risk_state.get("symbol_stopouts", []):
         if not isinstance(row, dict):
             continue
@@ -1168,6 +1221,7 @@ def _risk_state_snapshot(risk: RiskManager, stopout_counts: dict[tuple[str, int]
         "start_of_day_equity": risk.start_of_day_equity,
         "realized_pnl_today": round(risk.realized_pnl_today, 8),
         "consecutive_losses": risk.consecutive_losses,
+        "entries_today": risk.entries_today,
         "symbol_stopouts": [
             {"symbol": symbol, "day_bucket": day_bucket, "count": count}
             for (symbol, day_bucket), count in sorted(stopout_counts.items())

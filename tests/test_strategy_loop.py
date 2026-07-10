@@ -209,6 +209,51 @@ class StrategyLoopTests(unittest.TestCase):
         risk_rejects = [row for row in rows if row["type"] == "risk_reject" and row["data"].get("reason") == "risk_circuit_or_position_limit"]
         self.assertTrue(risk_rejects)
 
+    def test_paper_strategy_loop_restores_daily_entry_count(self):
+        cfg = replace(
+            BotConfig.default(),
+            max_daily_entries=3,
+            timeout_max_minutes=999,
+            min_entry_score=45,
+            a_grade_score=65,
+            b_grade_score=45,
+            min_stop_cost_ratio=0.0,
+        )
+        client = LoopFakeClient()
+        with tempfile.TemporaryDirectory() as tmp:
+            account_state = Path(tmp) / "account-state.json"
+            account_state.write_text(
+                json.dumps(
+                    {
+                        "cash": 10000.0,
+                        "positions": [],
+                        "risk_state": {
+                            "day_bucket": int(time.time() * 1000) // 86_400_000,
+                            "start_of_day_equity": 10000.0,
+                            "realized_pnl_today": 0.0,
+                            "consecutive_losses": 0,
+                            "entries_today": 3,
+                            "symbol_stopouts": [],
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            journal = JsonlJournal(Path(tmp) / "events.jsonl")
+
+            summary = run_paper_strategy_loop(
+                cfg,
+                client,
+                journal,
+                iterations=1,
+                sleep_fn=lambda _: None,
+                account_state_path=account_state,
+            )
+            saved = json.loads(account_state.read_text(encoding="utf-8"))
+
+        self.assertEqual(summary["opened"], 0)
+        self.assertEqual(saved["risk_state"]["entries_today"], 3)
+
     def test_live_candidate_metrics_are_loaded_concurrently(self):
         cfg = replace(BotConfig.default(), enable_narrative_basket_factor=False)
         candidates = [
@@ -377,9 +422,48 @@ class StrategyLoopTests(unittest.TestCase):
 
         self.assertEqual(closed_count, 1)
         self.assertEqual(broker.positions["DOGEUSDT"].quantity, 5)
-        self.assertGreaterEqual(broker.positions["DOGEUSDT"].stop_price, broker.positions["DOGEUSDT"].reference_entry_price)
+        self.assertGreater(broker.positions["DOGEUSDT"].stop_price, broker.positions["DOGEUSDT"].reference_entry_price)
         self.assertTrue(any(row["type"] == "position_update" and row["data"]["reason"] == "breakeven_stop" for row in rows))
         self.assertTrue(any(row["type"] == "closed_trade" and row["data"]["exit_reason"] == "TAKE_PROFIT" for row in rows))
+        remaining = broker.positions["DOGEUSDT"]
+        breakeven_trade = broker.close_position(
+            "DOGEUSDT",
+            price=remaining.stop_price,
+            reason="STOP",
+            timestamp=120_000,
+        )
+        self.assertGreaterEqual(breakeven_trade.net_pnl, -1e-8)
+
+    def test_short_breakeven_stop_covers_estimated_round_trip_costs(self):
+        cfg = replace(
+            BotConfig.default(),
+            partial_take_profit_r=0.0,
+            breakeven_activation_r=1.0,
+            trailing_activation_r=0.0,
+            timeout_max_minutes=999,
+        )
+        from bot.paper_broker import PaperBroker
+        from bot.risk import RiskManager
+
+        broker = PaperBroker(cfg)
+        broker.open_position("DOGEUSDT", "SHORT", quantity=10, price=100, stop_price=105, grade="A", entry_mode="DIRECT_BREAKOUT", timestamp=0)
+        candles_by_symbol = {
+            "DOGEUSDT": [Candle(60_000, 100, 99.5, 94, 95, 100)],
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = JsonlJournal(Path(tmp) / "events.jsonl")
+
+            _update_open_positions(cfg, broker, RiskManager(cfg), journal, candles_by_symbol, client=None)
+
+        position = broker.positions["DOGEUSDT"]
+        self.assertLess(position.stop_price, position.reference_entry_price)
+        breakeven_trade = broker.close_position(
+            "DOGEUSDT",
+            price=position.stop_price,
+            reason="STOP",
+            timestamp=120_000,
+        )
+        self.assertGreaterEqual(breakeven_trade.net_pnl, -1e-8)
 
     def test_partial_take_profit_uses_reference_entry_for_profit_target(self):
         cfg = replace(

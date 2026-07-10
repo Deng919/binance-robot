@@ -36,6 +36,29 @@ class RiskBrokerTests(unittest.TestCase):
         self.assertEqual(risk.consecutive_losses, 0)
         self.assertEqual(risk.start_of_day_equity, 9199)
 
+    def test_daily_entry_limit_blocks_new_positions_and_resets_next_day(self):
+        cfg = replace(BotConfig.default(), max_daily_entries=2)
+        risk = RiskManager(cfg)
+
+        self.assertTrue(risk.can_open_new_position(1000, [], day_bucket=10, direction="LONG"))
+        risk.mark_position_opened()
+        risk.mark_position_opened()
+
+        self.assertFalse(risk.can_open_new_position(1000, [], day_bucket=10, direction="LONG"))
+        self.assertTrue(risk.can_open_new_position(1000, [], day_bucket=11, direction="LONG"))
+        self.assertEqual(risk.entries_today, 0)
+
+    def test_same_direction_position_limit_allows_opposite_direction(self):
+        cfg = replace(BotConfig.default(), max_same_direction_positions=2)
+        risk = RiskManager(cfg)
+        open_positions = [
+            Position("BTCUSDT", "LONG", 1.0, 100.0, 95.0, 1, "A", "DIRECT_BREAKOUT", 100.0, 100.0),
+            Position("ETHUSDT", "LONG", 1.0, 100.0, 95.0, 1, "A", "DIRECT_BREAKOUT", 100.0, 100.0),
+        ]
+
+        self.assertFalse(risk.can_open_new_position(1000, open_positions, direction="LONG"))
+        self.assertTrue(risk.can_open_new_position(1000, open_positions, direction="SHORT"))
+
     def test_paper_broker_opens_and_closes_with_fee(self):
         cfg = BotConfig.default()
         broker = PaperBroker(cfg)
@@ -198,6 +221,17 @@ class RiskBrokerTests(unittest.TestCase):
         qty = risk.size_position(equity=1000, signal=signal, symbol_filter=filt, open_positions=[open_position])
 
         self.assertEqual(qty, 10.0)
+
+    def test_size_position_respects_portfolio_stop_risk_cap(self):
+        cfg = replace(BotConfig.default(), max_portfolio_risk_pct=0.02)
+        risk = RiskManager(cfg)
+        filt = SymbolFilter("SOLUSDT", min_qty=1, step_size=1, min_notional=5)
+        open_position = Position("DOGEUSDT", "LONG", 15.0, 100.0, 99.0, 1, "A", "DIRECT_BREAKOUT", 100.0, 100.0)
+        signal = TradeSignal("SOLUSDT", "LONG", ScoreBreakdown(85, "A"), "DIRECT_BREAKOUT", 100.0, 99.0)
+
+        qty = risk.size_position(equity=1000, signal=signal, symbol_filter=filt, open_positions=[open_position])
+
+        self.assertEqual(qty, 5.0)
 
     def test_paper_broker_can_close_partial_position(self):
         cfg = BotConfig.default()

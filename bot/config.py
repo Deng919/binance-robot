@@ -53,6 +53,9 @@ class BotConfig:
     extreme_funding_rate_abs: float
     extreme_long_short_ratio: float
     max_concurrent_positions: int
+    max_daily_entries: int
+    max_same_direction_positions: int
+    max_portfolio_risk_pct: float
     daily_max_loss_pct: float
     max_leverage: float
     max_slippage_pct: float
@@ -132,6 +135,9 @@ class BotConfig:
             extreme_funding_rate_abs=0.001,
             extreme_long_short_ratio=2.5,
             max_concurrent_positions=3,
+            max_daily_entries=0,
+            max_same_direction_positions=0,
+            max_portfolio_risk_pct=0.0,
             daily_max_loss_pct=0.08,
             max_leverage=3.0,
             max_slippage_pct=0.0025,
