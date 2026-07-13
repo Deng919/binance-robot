@@ -22,6 +22,7 @@ from bot.runner import (
     _live_exit,
     _positions_from_snapshot,
     _restore_loop_account_state,
+    _apply_operator_commands,
     _update_open_positions,
     run_paper_strategy_loop,
     run_replay_strategy_file,
@@ -272,6 +273,35 @@ class StrategyLoopTests(unittest.TestCase):
 
             with self.assertRaises(ValueError):
                 _restore_loop_account_state(path, PaperBroker(cfg), RiskManager(cfg), {})
+
+    def test_operator_close_command_is_applied_exactly_once_by_runner(self):
+        cfg = BotConfig.default()
+        broker = PaperBroker(cfg)
+        broker.open_position("DOGEUSDT", "LONG", 10.0, 100.0, 95.0, "A", "DIRECT_BREAKOUT", 1)
+        risk = RiskManager(cfg)
+        applied_ids: set[str] = set()
+        command = {
+            "id": "close-1",
+            "type": "close_position",
+            "symbol": "DOGEUSDT",
+            "mark_price": 101.0,
+            "requested_at": 2,
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            command_path = Path(tmp) / "commands.jsonl"
+            command_path.write_text(json.dumps(command) + "\n", encoding="utf-8")
+            journal = JsonlJournal(Path(tmp) / "events.jsonl")
+
+            first = _apply_operator_commands(cfg, broker, risk, journal, command_path, applied_ids)
+            second = _apply_operator_commands(cfg, broker, risk, journal, command_path, applied_ids)
+            events = list(journal.read_events())
+
+        self.assertEqual(first, 1)
+        self.assertEqual(second, 0)
+        self.assertEqual(applied_ids, {"close-1"})
+        self.assertNotIn("DOGEUSDT", broker.positions)
+        self.assertEqual(sum(row["type"] == "closed_trade" for row in events), 1)
+        self.assertEqual(sum(row["type"] == "operator_command_applied" for row in events), 1)
 
     def test_build_trade_signal_uses_second_entry_mode_and_structure_stop(self):
         candles = []

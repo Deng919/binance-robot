@@ -14,6 +14,7 @@ from bot.journal import JsonlJournal
 from bot.models import ClosedTrade
 from bot.account_state import build_account_snapshot, save_account_snapshot
 from bot.models import Position
+from bot.operator_commands import operator_commands_path
 from bot.ui_server import (
     DASHBOARD_HTML,
     PaperLoopController,
@@ -36,6 +37,12 @@ class FakeProcess:
 
 
 class UiServerTests(unittest.TestCase):
+    def test_default_account_uses_shared_operator_command_path(self):
+        self.assertEqual(
+            operator_commands_path(Path("data/paper/account-state.json")),
+            Path("data/paper/operator-commands.jsonl"),
+        )
+
     def test_position_from_snapshot_restores_entry_reference_basis_cost(self):
         position = _position_from_snapshot(
             {
@@ -366,7 +373,7 @@ class UiServerTests(unittest.TestCase):
         self.assertEqual(snapshot["account"]["usdt_cny_rate_source_name"], "ExchangeRate-API")
         self.assertEqual(snapshot["account"]["usdt_cny_rate_updated_at"], 111)
 
-    def test_close_persisted_position_updates_account_state_and_journal(self):
+    def test_close_persisted_position_queues_command_without_writing_account_or_journal(self):
         position = Position(
             "BICOUSDT",
             "LONG",
@@ -396,20 +403,23 @@ class UiServerTests(unittest.TestCase):
                 realized_pnl=0.0,
             )
             save_account_snapshot(account_path, snapshot)
+            original_account = account_path.read_text(encoding="utf-8")
 
-            result = close_persisted_position(controller_config(), account_path, journal_path, "BICOUSDT", 0.05)
+            with patch("bot.operator_commands.time.time", return_value=1234.567):
+                result = close_persisted_position(controller_config(), account_path, journal_path, "BICOUSDT", 0.05)
 
-            updated = json.loads(account_path.read_text(encoding="utf-8"))
-            events = [json.loads(line) for line in journal_path.read_text(encoding="utf-8").splitlines()]
+            commands = [
+                json.loads(line)
+                for line in operator_commands_path(account_path).read_text(encoding="utf-8").splitlines()
+            ]
+            account_after = account_path.read_text(encoding="utf-8")
+            journal_exists = journal_path.exists()
 
-        self.assertEqual(result["closed_trade"]["symbol"], "BICOUSDT")
-        self.assertGreater(result["closed_trade"]["exit_fee"], 0)
-        self.assertGreater(result["closed_trade"]["slippage_cost"], 0)
-        self.assertGreater(result["closed_trade"]["spread_cost"], 0)
-        self.assertGreater(result["closed_trade"]["total_cost"], result["closed_trade"]["fees"])
-        self.assertAlmostEqual(updated["realized_pnl"], result["closed_trade"]["net_pnl"])
-        self.assertEqual(updated["positions"], [])
-        self.assertEqual(events[-1]["type"], "closed_trade")
+        self.assertEqual(result["status"], "queued")
+        self.assertEqual(result["command"]["symbol"], "BICOUSDT")
+        self.assertEqual(commands[0]["requested_at"], 1_234_567)
+        self.assertEqual(account_after, original_account)
+        self.assertFalse(journal_exists)
 
     def test_dashboard_css_stacks_metrics_on_phone_width(self):
         self.assertIn("@media (max-width:640px)", DASHBOARD_HTML)

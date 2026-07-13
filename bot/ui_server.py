@@ -13,7 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable
 
-from bot.account_state import build_account_snapshot, empty_account_snapshot, load_account_snapshot, save_account_snapshot
+from bot.account_state import empty_account_snapshot, load_account_snapshot
 from bot.binance_signed import BinanceSignedClient, estimate_account_value_usdt, summarize_account_info, summarize_spot_account_info
 from bot.config import BotConfig, load_config
 from bot.env_loader import (
@@ -27,7 +27,7 @@ from bot.exchange_rate import resolve_usdt_cny_rate
 from bot.experiments import build_experiment_report
 from bot.journal import JsonlJournal
 from bot.models import ClosedTrade, Position
-from bot.paper_broker import PaperBroker
+from bot.operator_commands import enqueue_close_position, operator_commands_path
 from bot.report import build_report
 
 
@@ -201,44 +201,19 @@ def close_persisted_position(
     symbol: str,
     mark_price: float | None = None,
 ) -> dict[str, Any]:
-    if not symbol:
+    normalized_symbol = str(symbol).strip().upper()
+    if not normalized_symbol:
         raise ValueError("symbol is required")
     state = load_account_snapshot(account_state_path)
     positions = list(state.get("positions", []))
-    selected = next((row for row in positions if row.get("symbol") == symbol), None)
+    selected = next((row for row in positions if row.get("symbol") == normalized_symbol), None)
     if selected is None:
-        raise ValueError(f"no persisted paper position for symbol: {symbol}")
-
+        raise ValueError(f"no persisted paper position for symbol: {normalized_symbol}")
+    del cfg, journal_path
     exit_source_price = float(mark_price or selected.get("mark_price") or selected["entry_price"])
-    broker = PaperBroker(cfg)
-    broker.cash = float(state.get("cash", 0.0))
-    broker.positions = {str(selected["symbol"]): _position_from_snapshot(selected)}
-    trade = broker.close_position(
-        str(selected["symbol"]),
-        price=exit_source_price,
-        reason="MANUAL",
-        timestamp=int(time.time()),
-    )
-
-    remaining_positions = {
-        str(row["symbol"]): _position_from_snapshot(row)
-        for row in positions
-        if row.get("symbol") != symbol
-    }
-    mark_prices = {
-        str(row["symbol"]): float(row.get("mark_price") or row.get("entry_price") or 0)
-        for row in positions
-        if row.get("symbol") != symbol
-    }
-    realized = float(state.get("realized_pnl", 0.0)) + trade.net_pnl
-    updated = build_account_snapshot(cfg, broker.cash, remaining_positions, mark_prices, realized_pnl=realized)
-    save_account_snapshot(account_state_path, updated)
-
-    journal = Path(journal_path)
-    journal.parent.mkdir(parents=True, exist_ok=True)
-    with journal.open("a", encoding="utf-8") as handle:
-        handle.write(json.dumps({"type": "closed_trade", "data": asdict(trade)}, ensure_ascii=False, sort_keys=True) + "\n")
-    return {"closed_trade": asdict(trade), "account": updated}
+    command_path = operator_commands_path(account_state_path)
+    command = enqueue_close_position(command_path, normalized_symbol, exit_source_price)
+    return {"status": "queued", "command": command, "path": str(command_path)}
 
 
 class PaperLoopController:
@@ -284,6 +259,7 @@ class PaperLoopController:
         stdout_path = data_dir / f"ui-{safe_profile}-{run_id}.stdout.log"
         stderr_path = data_dir / f"ui-{safe_profile}-{run_id}.stderr.log"
         account_state_path = data_dir / f"ui-{safe_profile}-{run_id}.account-state.json"
+        commands_path = operator_commands_path(account_state_path)
 
         command = [
             self.python_executable,
@@ -315,6 +291,7 @@ class PaperLoopController:
             "stdout": str(stdout_path),
             "stderr": str(stderr_path),
             "account_state": str(account_state_path),
+            "operator_commands": str(commands_path),
             "pid": self.process.pid,
             "command": command,
             "started_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
@@ -329,8 +306,6 @@ class PaperLoopController:
 
     def close_position(self, symbol: str, mark_price: float | None = None) -> dict[str, Any]:
         self._refresh_process()
-        if self.process is not None:
-            raise RuntimeError("stop the running paper loop before manual close")
         run = self.current_run or {}
         profile = str(run.get("profile", "default"))
         cfg = _profile_config(profile)

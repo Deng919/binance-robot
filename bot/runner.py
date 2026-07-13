@@ -31,6 +31,7 @@ from bot.medium_term import (
 )
 from bot.models import Candle, Candidate, Direction, MarketSnapshot, Position, SymbolFilter, TradeSignal
 from bot.narrative_basket import mark_basket_leaders
+from bot.operator_commands import operator_commands_path, read_operator_commands
 from bot.paper_broker import PaperBroker
 from bot.risk import RiskManager
 from bot.scanner import build_candidates
@@ -222,7 +223,15 @@ def run_paper_strategy_loop(
     risk = RiskManager(cfg)
     cooldown_until_by_symbol: dict[str, int] = {}
     stopout_count_by_symbol_day: dict[tuple[str, int], int] = {}
-    _restore_loop_account_state(account_state_path, broker, risk, stopout_count_by_symbol_day)
+    applied_operator_command_ids: set[str] = set()
+    _restore_loop_account_state(
+        account_state_path,
+        broker,
+        risk,
+        stopout_count_by_symbol_day,
+        applied_operator_command_ids,
+    )
+    commands_path = operator_commands_path(account_state_path) if account_state_path is not None else None
     summary = {"candidates": 0, "signals": 0, "opened": 0, "closed": 0, "loop_errors": 0}
     sleep = sleep_fn or time.sleep
 
@@ -235,7 +244,11 @@ def run_paper_strategy_loop(
                 {"iteration": iteration_index + 1, "error_type": type(exc).__name__, "message": str(exc)},
             )
             summary["loop_errors"] += 1
-            _save_loop_account_state(cfg, broker, risk, candles_by_symbol={}, account_state_path=account_state_path, stopout_counts=stopout_count_by_symbol_day)
+            _save_loop_account_state(
+                cfg, broker, risk, candles_by_symbol={}, account_state_path=account_state_path,
+                stopout_counts=stopout_count_by_symbol_day,
+                applied_operator_command_ids=applied_operator_command_ids,
+            )
             if iteration_index < iterations - 1:
                 sleep(float(cfg.scan_interval_seconds))
             continue
@@ -246,7 +259,21 @@ def run_paper_strategy_loop(
         risk_day = _current_day_bucket()
         risk.ensure_day(risk_day, broker.mark_to_market_equity(_latest_mark_prices(candles_by_symbol)))
         _drop_old_stopout_counts(stopout_count_by_symbol_day, risk_day)
+        positions_before_commands = set(broker.positions)
+        operator_closed_count = _apply_operator_commands(
+            cfg,
+            broker,
+            risk,
+            journal,
+            commands_path,
+            applied_operator_command_ids,
+            _latest_mark_prices(candles_by_symbol),
+        )
+        operator_closed_symbols = positions_before_commands - set(broker.positions)
+        summary["closed"] += operator_closed_count
+
         closed_count, closed_symbols, stopped_symbols = _update_open_positions(cfg, broker, risk, journal, candles_by_symbol, client)
+        closed_symbols.update(operator_closed_symbols)
         summary["closed"] += closed_count
         current_stopout_day = risk.day_bucket if risk.day_bucket is not None else _current_day_bucket()
         for symbol, closed_at in stopped_symbols.items():
@@ -254,7 +281,10 @@ def run_paper_strategy_loop(
             day_bucket = current_stopout_day
             stopout_key = (symbol, day_bucket)
             stopout_count_by_symbol_day[stopout_key] = stopout_count_by_symbol_day.get(stopout_key, 0) + 1
-        _save_loop_account_state(cfg, broker, risk, candles_by_symbol, account_state_path, stopout_count_by_symbol_day)
+        _save_loop_account_state(
+            cfg, broker, risk, candles_by_symbol, account_state_path, stopout_count_by_symbol_day,
+            applied_operator_command_ids,
+        )
 
         signal_candles_by_symbol = _closed_signal_candles_by_symbol(candles_by_symbol)
         candidates = build_candidates(cfg, filters, tickers, signal_candles_by_symbol)
@@ -386,9 +416,15 @@ def run_paper_strategy_loop(
             risk.mark_position_opened()
             journal.write_event("open_position", asdict(position))
             summary["opened"] += 1
-            _save_loop_account_state(cfg, broker, risk, candles_by_symbol, account_state_path, stopout_count_by_symbol_day)
+            _save_loop_account_state(
+                cfg, broker, risk, candles_by_symbol, account_state_path, stopout_count_by_symbol_day,
+                applied_operator_command_ids,
+            )
 
-        _save_loop_account_state(cfg, broker, risk, candles_by_symbol, account_state_path, stopout_count_by_symbol_day)
+        _save_loop_account_state(
+            cfg, broker, risk, candles_by_symbol, account_state_path, stopout_count_by_symbol_day,
+            applied_operator_command_ids,
+        )
         if iteration_index < iterations - 1:
             sleep(float(cfg.scan_interval_seconds))
 
@@ -1214,6 +1250,7 @@ def _restore_loop_account_state(
     broker: PaperBroker,
     risk: RiskManager,
     stopout_counts: dict[tuple[str, int], int],
+    applied_operator_command_ids: set[str] | None = None,
 ) -> None:
     if account_state_path is None:
         return
@@ -1228,6 +1265,11 @@ def _restore_loop_account_state(
     risk_state = snapshot.get("risk_state")
     if not isinstance(risk_state, dict):
         return
+    if applied_operator_command_ids is not None:
+        stored_ids = risk_state.get("applied_operator_command_ids", [])
+        if not isinstance(stored_ids, list) or any(not isinstance(value, str) for value in stored_ids):
+            raise ValueError("risk_state applied_operator_command_ids must be a list of strings")
+        applied_operator_command_ids.update(stored_ids)
     current_day = _current_day_bucket()
     if int(risk_state.get("day_bucket", -1)) != current_day:
         return
@@ -1251,6 +1293,55 @@ def _restore_loop_account_state(
         count = row.get("count")
         if isinstance(symbol, str) and day_bucket == current_day and isinstance(count, int) and count > 0:
             stopout_counts[(symbol, day_bucket)] = count
+
+
+def _apply_operator_commands(
+    cfg: BotConfig,
+    broker: PaperBroker,
+    risk: RiskManager,
+    journal: JsonlJournal,
+    command_path: str | Path | None,
+    applied_command_ids: set[str],
+    mark_prices: dict[str, float] | None = None,
+) -> int:
+    del cfg
+    if command_path is None:
+        return 0
+    closed = 0
+    current_marks = mark_prices or {}
+    for command in read_operator_commands(command_path):
+        command_id = str(command["id"])
+        if command_id in applied_command_ids:
+            continue
+        symbol = str(command["symbol"])
+        position = broker.positions.get(symbol)
+        if position is None:
+            journal.write_event(
+                "operator_command_reject",
+                {"id": command_id, "symbol": symbol, "reason": "position_not_open"},
+            )
+            applied_command_ids.add(command_id)
+            continue
+        mark_price = command.get("mark_price")
+        exit_price = float(mark_price if mark_price is not None else current_marks.get(symbol, 0.0))
+        if exit_price <= 0:
+            journal.write_event(
+                "operator_command_reject",
+                {"id": command_id, "symbol": symbol, "reason": "mark_price_unavailable"},
+            )
+            applied_command_ids.add(command_id)
+            continue
+        closed_at = max(int(time.time() * 1000), int(command["requested_at"]))
+        trade = broker.close_position(symbol, exit_price, "MANUAL", closed_at)
+        risk.mark_realized_pnl(trade.net_pnl)
+        journal.write_event("closed_trade", asdict(trade))
+        journal.write_event(
+            "operator_command_applied",
+            {"id": command_id, "symbol": symbol, "closed_at": closed_at},
+        )
+        applied_command_ids.add(command_id)
+        closed += 1
+    return closed
 
 
 def _positions_from_snapshot(rows: Any) -> dict[str, Position]:
@@ -1349,6 +1440,7 @@ def _save_loop_account_state(
     candles_by_symbol: dict[str, list[Candle]],
     account_state_path: str | Path | None,
     stopout_counts: dict[tuple[str, int], int] | None = None,
+    applied_operator_command_ids: set[str] | None = None,
 ) -> None:
     if account_state_path is None:
         return
@@ -1363,12 +1455,20 @@ def _save_loop_account_state(
         positions=broker.positions,
         mark_prices=mark_prices,
         realized_pnl=risk.realized_pnl_today,
-        risk_state=_risk_state_snapshot(risk, stopout_counts or {}),
+        risk_state=_risk_state_snapshot(
+            risk,
+            stopout_counts or {},
+            applied_operator_command_ids or set(),
+        ),
     )
     save_account_snapshot(account_state_path, snapshot)
 
 
-def _risk_state_snapshot(risk: RiskManager, stopout_counts: dict[tuple[str, int], int]) -> dict[str, Any]:
+def _risk_state_snapshot(
+    risk: RiskManager,
+    stopout_counts: dict[tuple[str, int], int],
+    applied_operator_command_ids: set[str] | None = None,
+) -> dict[str, Any]:
     day_bucket = risk.day_bucket if risk.day_bucket is not None else _current_day_bucket()
     return {
         "day_bucket": day_bucket,
@@ -1376,6 +1476,7 @@ def _risk_state_snapshot(risk: RiskManager, stopout_counts: dict[tuple[str, int]
         "realized_pnl_today": round(risk.realized_pnl_today, 8),
         "consecutive_losses": risk.consecutive_losses,
         "entries_today": risk.entries_today,
+        "applied_operator_command_ids": sorted(applied_operator_command_ids or set())[-1000:],
         "symbol_stopouts": [
             {"symbol": symbol, "day_bucket": day_bucket, "count": count}
             for (symbol, day_bucket), count in sorted(stopout_counts.items())
