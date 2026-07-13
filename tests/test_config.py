@@ -39,6 +39,10 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(cfg.medium_term_interval, "4h")
         self.assertEqual(cfg.medium_term_kline_limit, 90)
         self.assertEqual(cfg.medium_term_candidate_limit, 20)
+        self.assertEqual(cfg.direct_breakout_trend_filter_mode, "off")
+        self.assertEqual(cfg.direct_breakout_trend_min_strength, 60)
+        self.assertEqual(cfg.medium_term_cache_seconds, 900)
+        self.assertEqual(cfg.medium_term_max_stale_seconds, 18000)
         self.assertFalse(cfg.enable_medium_term_entry)
         self.assertEqual(cfg.medium_term_entry_pullback_lookback, 6)
         self.assertEqual(cfg.medium_term_entry_max_pullback_sma_pct, 0.025)
@@ -223,6 +227,8 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(aggressive.min_range_reversion_width_pct, 0.006)
         self.assertEqual(aggressive.cooldown_after_stop_minutes, 360)
         self.assertEqual(aggressive.max_symbol_stopouts_per_day, 1)
+        self.assertEqual(aggressive.direct_breakout_trend_filter_mode, "hard")
+        self.assertEqual(aggressive.direct_breakout_trend_min_strength, 60)
 
     def test_experiment_profiles_load_distinct_strategy_shapes(self):
         trend = load_config("config.experiment-trend-breakout.yaml")
@@ -235,6 +241,7 @@ class ConfigTests(unittest.TestCase):
         self.assertTrue(trend.entry_mode_direct_breakout)
         self.assertFalse(trend.entry_mode_break_retest)
         self.assertFalse(trend.enable_range_reversion_entry)
+        self.assertEqual(trend.direct_breakout_trend_filter_mode, "off")
         self.assertFalse(retest.entry_mode_direct_breakout)
         self.assertTrue(retest.entry_mode_break_retest)
         self.assertFalse(retest.enable_range_reversion_entry)

@@ -38,6 +38,7 @@ from bot.scanner import build_candidates
 from bot.scoring import score_candidate
 from bot.second_entry import second_entry_structure_stop, second_entry_trend_long, second_entry_trend_short
 from bot.strategy import signal_reject_reason
+from bot.trend_context import TrendContext, TrendContextLoader
 
 
 def run_dry_scan(cfg: BotConfig, client: Any, journal: JsonlJournal, iterations: int) -> int:
@@ -224,12 +225,14 @@ def run_paper_strategy_loop(
     sleep_fn: Callable[[float], None] | None = None,
     account_state_path: str | Path | None = None,
     cost_model: CostModel | None = None,
+    now_ms_fn: Callable[[], int] | None = None,
 ) -> dict[str, int]:
     broker = PaperBroker(cfg, cost_model=cost_model)
     risk = RiskManager(cfg)
     cooldown_until_by_symbol: dict[str, int] = {}
     stopout_count_by_symbol_day: dict[tuple[str, int], int] = {}
     applied_operator_command_ids: set[str] = set()
+    current_time_ms = now_ms_fn or (lambda: int(time.time() * 1000))
     _restore_loop_account_state(
         account_state_path,
         broker,
@@ -239,6 +242,11 @@ def run_paper_strategy_loop(
         cooldown_until_by_symbol,
     )
     commands_path = operator_commands_path(account_state_path) if account_state_path is not None else None
+    trend_loader = (
+        TrendContextLoader(cfg, client, now_ms_fn=current_time_ms)
+        if str(getattr(cfg, "direct_breakout_trend_filter_mode", "off")).lower() == "hard"
+        else None
+    )
     summary = {"candidates": 0, "signals": 0, "opened": 0, "closed": 0, "loop_errors": 0}
     sleep = sleep_fn or time.sleep
 
@@ -264,7 +272,7 @@ def run_paper_strategy_loop(
             if symbol not in candles_by_symbol:
                 candles_by_symbol[symbol] = client.klines(symbol, cfg.market_data_interval, cfg.market_data_limit)
 
-        risk_day = _current_day_bucket()
+        risk_day = int(current_time_ms()) // 86_400_000
         risk.ensure_day(risk_day, broker.mark_to_market_equity(_latest_mark_prices(candles_by_symbol)))
         _drop_old_stopout_counts(stopout_count_by_symbol_day, risk_day)
         positions_before_commands = set(broker.positions)
@@ -299,6 +307,14 @@ def run_paper_strategy_loop(
         candidates = build_candidates(cfg, filters, tickers, signal_candles_by_symbol)
         candidates = _enrich_live_candidates(cfg, client, candidates)
         market_regime = _infer_live_market_regime(cfg, client, candidates, signal_candles_by_symbol, tickers)
+        trend_context_by_symbol = (
+            trend_loader.load([candidate.symbol for candidate in candidates])
+            if trend_loader is not None
+            else {}
+        )
+        trend_fresh_count = sum(1 for context in trend_context_by_symbol.values() if not context.stale)
+        trend_stale_count = sum(1 for context in trend_context_by_symbol.values() if context.stale)
+        trend_missing_count = max(0, len(candidates) - len(trend_context_by_symbol)) if trend_loader is not None else 0
         medium_term_context_by_symbol = _medium_term_context_for_candidates(cfg, client, tickers, candidates)
         medium_term_by_symbol = {symbol: context[0] for symbol, context in medium_term_context_by_symbol.items()}
         journal.write_event(
@@ -309,6 +325,10 @@ def run_paper_strategy_loop(
                 "direction": direction,
                 "medium_term_filter": bool(getattr(cfg, "enable_medium_term_filter", False)),
                 "medium_term_count": len(medium_term_by_symbol),
+                "direct_breakout_trend_filter": trend_loader is not None,
+                "direct_breakout_trend_fresh": trend_fresh_count,
+                "direct_breakout_trend_stale": trend_stale_count,
+                "direct_breakout_trend_missing": trend_missing_count,
             },
         )
         risk_equity = broker.mark_to_market_equity(_latest_mark_prices(candles_by_symbol))
@@ -359,7 +379,11 @@ def run_paper_strategy_loop(
             else:
                 signal = _first_tradeable_signal(cfg, candidate, candles, direction, market_regime)
                 signal_market_regime = market_regime
-            journal.write_event("signal", asdict(signal))
+            signal_event = asdict(signal)
+            trend_context = trend_context_by_symbol.get(candidate.symbol)
+            if signal.entry_mode == "DIRECT_BREAKOUT" and trend_context is not None:
+                signal_event["direct_breakout_trend"] = asdict(trend_context)
+            journal.write_event("signal", signal_event)
             summary["signals"] += 1
             reject_reason = signal_reject_reason(cfg, signal, signal_market_regime)
             if reject_reason is not None:
@@ -378,6 +402,18 @@ def run_paper_strategy_loop(
                         market_regime,
                         medium_reject,
                         medium_term=medium_term_by_symbol.get(candidate.symbol),
+                    ),
+                )
+                continue
+            trend_reject = _direct_breakout_trend_reject_reason(cfg, signal, trend_context)
+            if trend_reject is not None:
+                journal.write_event(
+                    "signal_reject",
+                    _signal_reject_event(
+                        signal,
+                        market_regime,
+                        trend_reject,
+                        direct_breakout_trend=trend_context,
                     ),
                 )
                 continue
@@ -424,7 +460,7 @@ def run_paper_strategy_loop(
                 stop_price=signal.stop_price,
                 grade=signal.score.grade,
                 entry_mode=signal.entry_mode,
-                timestamp=candles[-1].open_time,
+                timestamp=int(current_time_ms()),
                 funding_rate=candidate.funding_rate,
                 order_book=entry_order_book,
             )
@@ -530,6 +566,7 @@ def _signal_reject_event(
     market_regime: str | None,
     reason: str,
     medium_term: MediumTermAnalysis | None = None,
+    direct_breakout_trend: TrendContext | None = None,
 ) -> dict[str, Any]:
     event = {
         "symbol": signal.symbol,
@@ -546,6 +583,8 @@ def _signal_reject_event(
             "total_score": medium_term.total_score,
             "action": medium_term.action,
         }
+    if direct_breakout_trend is not None:
+        event["direct_breakout_trend"] = asdict(direct_breakout_trend)
     return event
 
 
@@ -708,6 +747,25 @@ def _medium_term_filter_reject_reason(
         or analysis.risk_score < int(getattr(cfg, "medium_term_min_risk_score", 55))
     ):
         return "medium_term_filter_not_favorable"
+    return None
+
+
+def _direct_breakout_trend_reject_reason(
+    cfg: BotConfig,
+    signal: TradeSignal,
+    context: TrendContext | None,
+) -> str | None:
+    mode = str(getattr(cfg, "direct_breakout_trend_filter_mode", "off")).strip().lower()
+    if mode != "hard" or signal.entry_mode != "DIRECT_BREAKOUT":
+        return None
+    if context is None:
+        return "direct_breakout_trend_missing"
+    minimum = max(0, int(getattr(cfg, "direct_breakout_trend_min_strength", 60)))
+    if context.strength < minimum or context.direction == "NEUTRAL":
+        return "direct_breakout_trend_weak"
+    expected = "UP" if signal.direction == "LONG" else "DOWN"
+    if context.direction != expected:
+        return "direct_breakout_trend_countertrend"
     return None
 
 

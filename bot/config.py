@@ -17,6 +17,11 @@ class BotConfig:
     medium_term_interval: str
     medium_term_kline_limit: int
     medium_term_candidate_limit: int
+    direct_breakout_trend_filter_mode: str
+    direct_breakout_trend_min_strength: int
+    direct_breakout_trend_failure_policy: str
+    medium_term_cache_seconds: int
+    medium_term_max_stale_seconds: int
     enable_medium_term_filter: bool
     medium_term_min_total_score: int
     medium_term_min_trend_score: int
@@ -109,6 +114,11 @@ class BotConfig:
             medium_term_interval="4h",
             medium_term_kline_limit=90,
             medium_term_candidate_limit=20,
+            direct_breakout_trend_filter_mode="off",
+            direct_breakout_trend_min_strength=60,
+            direct_breakout_trend_failure_policy="stale_then_reject",
+            medium_term_cache_seconds=900,
+            medium_term_max_stale_seconds=18000,
             enable_medium_term_filter=False,
             medium_term_min_total_score=70,
             medium_term_min_trend_score=60,

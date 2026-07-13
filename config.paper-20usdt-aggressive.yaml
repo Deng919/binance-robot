@@ -8,6 +8,11 @@ live_kline_workers: 8
 medium_term_interval: 4h
 medium_term_kline_limit: 90
 medium_term_candidate_limit: 20
+direct_breakout_trend_filter_mode: hard
+direct_breakout_trend_min_strength: 60
+direct_breakout_trend_failure_policy: stale_then_reject
+medium_term_cache_seconds: 900
+medium_term_max_stale_seconds: 18000
 symbols_exclude: []
 pinned_symbols: [BTCUSDT, ETHUSDT, BNBUSDT]
 min_24h_quote_volume_usdt: 35000000

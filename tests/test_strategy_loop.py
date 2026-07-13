@@ -15,9 +15,11 @@ from bot.models import Candidate, Candle, MarketSnapshot, ScoreBreakdown, Symbol
 from bot.models import Position
 from bot.paper_broker import PaperBroker
 from bot.risk import RiskManager
+from bot.trend_context import TrendContext
 from bot.runner import (
     _build_trade_signal,
     _cost_risk_reject,
+    _direct_breakout_trend_reject_reason,
     _enrich_live_candidates,
     _live_exit,
     _positions_from_snapshot,
@@ -39,6 +41,61 @@ def _breakout_replay_candles() -> list[list[float]]:
 
 
 class StrategyLoopTests(unittest.TestCase):
+    def test_direct_breakout_trend_filter_is_symmetric_and_mode_scoped(self):
+        cfg = replace(
+            BotConfig.default(),
+            direct_breakout_trend_filter_mode="hard",
+            direct_breakout_trend_min_strength=60,
+        )
+        long_signal = TradeSignal("DOGEUSDT", "LONG", ScoreBreakdown(85, "A"), "DIRECT_BREAKOUT", 100, 95)
+        short_signal = TradeSignal("DOGEUSDT", "SHORT", ScoreBreakdown(85, "A"), "DIRECT_BREAKOUT", 100, 105)
+        other_mode = TradeSignal("DOGEUSDT", "LONG", ScoreBreakdown(85, "A"), "RANGE_REVERSION", 100, 95)
+        up = TrendContext("DOGEUSDT", "UP", 100, 100, 48, 1, 0.0, "refresh", False)
+        down = TrendContext("DOGEUSDT", "DOWN", 100, -100, 48, 1, 0.0, "refresh", False)
+        weak = TrendContext("DOGEUSDT", "UP", 40, 40, 48, 1, 0.0, "refresh", False)
+
+        self.assertIsNone(_direct_breakout_trend_reject_reason(cfg, long_signal, up))
+        self.assertIsNone(_direct_breakout_trend_reject_reason(cfg, short_signal, down))
+        self.assertEqual(_direct_breakout_trend_reject_reason(cfg, short_signal, up), "direct_breakout_trend_countertrend")
+        self.assertEqual(_direct_breakout_trend_reject_reason(cfg, long_signal, weak), "direct_breakout_trend_weak")
+        self.assertEqual(_direct_breakout_trend_reject_reason(cfg, long_signal, None), "direct_breakout_trend_missing")
+        self.assertIsNone(_direct_breakout_trend_reject_reason(cfg, other_mode, None))
+
+    def test_paper_loop_applies_completed_4h_context_to_direct_breakout(self):
+        cfg = replace(
+            BotConfig.default(),
+            direct_breakout_trend_filter_mode="hard",
+            direct_breakout_trend_min_strength=60,
+            min_entry_score=45,
+            a_grade_score=65,
+            b_grade_score=45,
+            min_stop_cost_ratio=0.0,
+            enable_live_costs=False,
+        )
+        now_ms = 90 * 4 * 60 * 60_000
+        cases = [(True, 1, None), (False, 0, "direct_breakout_trend_countertrend")]
+        for upward, expected_opened, expected_reject in cases:
+            with self.subTest(upward=upward), tempfile.TemporaryDirectory() as tmp:
+                journal = JsonlJournal(Path(tmp) / "events.jsonl")
+
+                summary = run_paper_strategy_loop(
+                    cfg,
+                    TrendFilteredLoopFakeClient(upward),
+                    journal,
+                    iterations=1,
+                    sleep_fn=lambda _: None,
+                    now_ms_fn=lambda: now_ms,
+                )
+                rows = list(journal.read_events())
+
+            self.assertEqual(summary["opened"], expected_opened)
+            market_state = next(row["data"] for row in rows if row["type"] == "market_state")
+            self.assertTrue(market_state["direct_breakout_trend_filter"])
+            self.assertEqual(market_state["direct_breakout_trend_fresh"], 1)
+            if expected_reject is not None:
+                rejects = [row["data"]["reason"] for row in rows if row["type"] == "signal_reject"]
+                self.assertIn(expected_reject, rejects)
+
     def test_replay_checks_first_candle_after_entry_for_stop(self):
         candles = _breakout_replay_candles()
         candles[-1] = [71, 111.0, 112.0, 90.0, 110.0, 900.0]
@@ -435,7 +492,10 @@ class StrategyLoopTests(unittest.TestCase):
             journal = JsonlJournal(Path(tmp) / "events.jsonl")
             account_state = Path(tmp) / "account-state.json"
 
-            summary = run_paper_strategy_loop(cfg, client, journal, iterations=2, sleep_fn=lambda _: None, account_state_path=account_state)
+            summary = run_paper_strategy_loop(
+                cfg, client, journal, iterations=2, sleep_fn=lambda _: None,
+                account_state_path=account_state, now_ms_fn=lambda: 60_000,
+            )
             rows = list(journal.read_events())
             state = load_account_snapshot(account_state)
 
@@ -444,6 +504,8 @@ class StrategyLoopTests(unittest.TestCase):
         self.assertEqual(summary["closed"], 1)
         self.assertIn("open_position", event_types)
         self.assertIn("closed_trade", event_types)
+        open_position = next(row["data"] for row in rows if row["type"] == "open_position")
+        self.assertEqual(open_position["opened_at"], 60_000)
         self.assertIn("equity", state)
         self.assertEqual(state["positions"], [])
         closed_trade = next(row["data"] for row in rows if row["type"] == "closed_trade")
@@ -776,9 +838,6 @@ class StrategyLoopTests(unittest.TestCase):
             breakeven_activation_r=1.0,
             timeout_max_minutes=999,
         )
-        from bot.paper_broker import PaperBroker
-        from bot.risk import RiskManager
-
         broker = PaperBroker(cfg)
         broker.open_position("DOGEUSDT", "LONG", quantity=10, price=100, stop_price=95, grade="A", entry_mode="DIRECT_BREAKOUT", timestamp=0)
         candles_by_symbol = {
@@ -999,7 +1058,10 @@ class StrategyLoopTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             journal = JsonlJournal(Path(tmp) / "events.jsonl")
 
-            summary = run_paper_strategy_loop(cfg, client, journal, iterations=3, sleep_fn=lambda _: None)
+            summary = run_paper_strategy_loop(
+                cfg, client, journal, iterations=3, sleep_fn=lambda _: None,
+                now_ms_fn=lambda: 72 * 60_000,
+            )
             rows = list(journal.read_events())
 
         self.assertEqual(summary["opened"], 1)
@@ -1024,7 +1086,10 @@ class StrategyLoopTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             journal = JsonlJournal(Path(tmp) / "events.jsonl")
 
-            summary = run_paper_strategy_loop(cfg, client, journal, iterations=3, sleep_fn=lambda _: None)
+            summary = run_paper_strategy_loop(
+                cfg, client, journal, iterations=3, sleep_fn=lambda _: None,
+                now_ms_fn=lambda: 72 * 60_000,
+            )
             rows = list(journal.read_events())
 
         self.assertEqual(summary["opened"], 1)
@@ -1173,6 +1238,22 @@ class LoopFakeClient:
             "long_short_ratio": 1.2,
             "is_basket_leader": True,
         }
+
+
+class TrendFilteredLoopFakeClient(LoopFakeClient):
+    def __init__(self, upward: bool):
+        super().__init__()
+        self.upward = upward
+
+    def klines(self, symbol, interval, limit):
+        if interval == "4h":
+            direction = 1 if self.upward else -1
+            return [
+                Candle(index * 4 * 60 * 60_000, 100 + direction * index, 102 + direction * index,
+                       98 + direction * index, 100 + direction * index, 1000)
+                for index in range(90)
+            ]
+        return super().klines(symbol, interval, limit)
 
 
 class FailingOnceLoopFakeClient(LoopFakeClient):
