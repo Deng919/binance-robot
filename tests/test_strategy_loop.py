@@ -9,12 +9,13 @@ from urllib.error import URLError
 
 from bot.config import BotConfig
 from bot.account_state import load_account_snapshot
-from bot.cost_model import OrderBook
+from bot.cost_model import CostModel, FeeRates, OrderBook
 from bot.journal import JsonlJournal
-from bot.models import Candidate, Candle, MarketSnapshot, SymbolFilter
+from bot.models import Candidate, Candle, MarketSnapshot, ScoreBreakdown, SymbolFilter, TradeSignal
 from bot.models import Position
 from bot.runner import (
     _build_trade_signal,
+    _cost_risk_reject,
     _enrich_live_candidates,
     _live_exit,
     _positions_from_snapshot,
@@ -34,6 +35,60 @@ def _breakout_replay_candles() -> list[list[float]]:
 
 
 class StrategyLoopTests(unittest.TestCase):
+    def test_cost_risk_reject_uses_fill_to_stop_risk_budget(self):
+        cfg = replace(BotConfig.default(), a_grade_risk_pct=0.008)
+        signal = TradeSignal(
+            "TESTUSDT",
+            "LONG",
+            ScoreBreakdown(85, "A"),
+            "DIRECT_BREAKOUT",
+            100.0,
+            95.0,
+        )
+        book = OrderBook(
+            "TESTUSDT",
+            bids=[(109.99, 10.0)],
+            asks=[(110.01, 10.0)],
+        )
+
+        reject = _cost_risk_reject(
+            cfg,
+            CostModel(FeeRates(maker=0.0002, taker=0.0005)),
+            signal,
+            quantity=0.064,
+            order_book=book,
+            risk_budget=0.32,
+            require_order_book=True,
+        )
+
+        self.assertIsNotNone(reject)
+        self.assertEqual(reject["reason"], "post_fill_risk_budget_exceeded")
+        self.assertGreater(reject["estimated_stop_loss"], 0.96)
+        self.assertEqual(reject["risk_budget"], 0.32)
+
+    def test_cost_risk_reject_requires_order_book_when_configured(self):
+        cfg = BotConfig.default()
+        signal = TradeSignal(
+            "TESTUSDT",
+            "LONG",
+            ScoreBreakdown(85, "A"),
+            "DIRECT_BREAKOUT",
+            100.0,
+            95.0,
+        )
+
+        reject = _cost_risk_reject(
+            cfg,
+            CostModel(FeeRates(maker=0.0002, taker=0.0005)),
+            signal,
+            quantity=0.064,
+            order_book=None,
+            risk_budget=0.32,
+            require_order_book=True,
+        )
+
+        self.assertEqual(reject["reason"], "order_book_unavailable")
+
     def test_positions_from_snapshot_restores_entry_reference_basis_cost(self):
         positions = _positions_from_snapshot(
             [
@@ -178,7 +233,7 @@ class StrategyLoopTests(unittest.TestCase):
         self.assertEqual(open_position["funding_rate"], 0.0004)
 
     def test_paper_strategy_loop_carries_position_between_iterations(self):
-        cfg = replace(BotConfig.default(), timeout_max_minutes=1)
+        cfg = replace(BotConfig.default(), timeout_max_minutes=1, enable_live_costs=False)
         client = LoopFakeClient()
         with tempfile.TemporaryDirectory() as tmp:
             journal = JsonlJournal(Path(tmp) / "events.jsonl")
@@ -210,8 +265,32 @@ class StrategyLoopTests(unittest.TestCase):
 
         open_position = next(row["data"] for row in rows if row["type"] == "open_position")
         self.assertEqual(summary["opened"], 1)
-        self.assertEqual(open_position["entry_price"], 112.0)
+        self.assertEqual(open_position["entry_price"], 111.1)
         self.assertGreater(open_position["entry_spread_cost"], 0.0)
+
+    def test_paper_strategy_loop_rejects_missing_order_book_in_live_cost_mode(self):
+        cfg = replace(
+            BotConfig.default(),
+            timeout_max_minutes=999,
+            min_entry_score=45,
+            a_grade_score=65,
+            b_grade_score=45,
+            min_stop_cost_ratio=0.0,
+            enable_live_costs=True,
+        )
+        client = LoopFakeClient()
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = JsonlJournal(Path(tmp) / "events.jsonl")
+
+            summary = run_paper_strategy_loop(cfg, client, journal, iterations=1, sleep_fn=lambda _: None)
+            rows = list(journal.read_events())
+
+        self.assertEqual(summary["opened"], 0)
+        rejects = [
+            row for row in rows
+            if row["type"] == "risk_reject" and row["data"].get("reason") == "order_book_unavailable"
+        ]
+        self.assertTrue(rejects)
 
     def test_paper_strategy_loop_ignores_unclosed_current_breakout(self):
         cfg = replace(
@@ -332,6 +411,7 @@ class StrategyLoopTests(unittest.TestCase):
             a_grade_score=65,
             b_grade_score=45,
             min_stop_cost_ratio=9999.0,
+            enable_live_costs=False,
         )
         client = LoopFakeClient()
         with tempfile.TemporaryDirectory() as tmp:
@@ -397,6 +477,7 @@ class StrategyLoopTests(unittest.TestCase):
             b_grade_score=55,
             min_range_reversion_score=55,
             min_stop_cost_ratio=0.0,
+            enable_live_costs=False,
         )
         client = RangeReversionLoopFakeClient()
         with tempfile.TemporaryDirectory() as tmp:
@@ -418,6 +499,7 @@ class StrategyLoopTests(unittest.TestCase):
             a_grade_score=65,
             b_grade_score=45,
             min_stop_cost_ratio=0.0,
+            enable_live_costs=False,
         )
         client = WeakShortLoopFakeClient()
         with tempfile.TemporaryDirectory() as tmp:
@@ -439,6 +521,7 @@ class StrategyLoopTests(unittest.TestCase):
             a_grade_score=65,
             b_grade_score=45,
             min_stop_cost_ratio=0.0,
+            enable_live_costs=False,
         )
         client = DownsideRiskShortLoopFakeClient()
         with tempfile.TemporaryDirectory() as tmp:
@@ -678,6 +761,7 @@ class StrategyLoopTests(unittest.TestCase):
             min_entry_score=45,
             a_grade_score=65,
             b_grade_score=45,
+            enable_live_costs=False,
         )
         client = StopThenReentryFakeClient()
         with tempfile.TemporaryDirectory() as tmp:
@@ -702,6 +786,7 @@ class StrategyLoopTests(unittest.TestCase):
             a_grade_score=65,
             b_grade_score=45,
             min_stop_cost_ratio=0.0,
+            enable_live_costs=False,
         )
         client = StopThenLateSameDayReentryFakeClient()
         with tempfile.TemporaryDirectory() as tmp:
@@ -755,6 +840,7 @@ class StrategyLoopTests(unittest.TestCase):
             b_grade_score=45,
             min_stop_cost_ratio=0.0,
             timeout_max_minutes=999,
+            enable_live_costs=False,
         )
         client = MediumTermFilterLoopFakeClient(favorable=False)
         with tempfile.TemporaryDirectory() as tmp:
@@ -782,6 +868,7 @@ class StrategyLoopTests(unittest.TestCase):
             b_grade_score=45,
             min_stop_cost_ratio=0.0,
             timeout_max_minutes=999,
+            enable_live_costs=False,
         )
         client = MediumTermFilterLoopFakeClient(favorable=True)
         with tempfile.TemporaryDirectory() as tmp:
@@ -810,6 +897,7 @@ class StrategyLoopTests(unittest.TestCase):
             min_stop_cost_ratio=0.0,
             max_order_book_spread_pct=0.02,
             timeout_max_minutes=4320,
+            enable_live_costs=False,
         )
         client = MediumTermEntryLoopFakeClient()
         with tempfile.TemporaryDirectory() as tmp:
@@ -869,7 +957,7 @@ class FailingOnceLoopFakeClient(LoopFakeClient):
 
 class OrderBookLoopFakeClient(LoopFakeClient):
     def order_book(self, symbol, limit=20):
-        return OrderBook(symbol, bids=[(110.0, 10_000.0)], asks=[(112.0, 10_000.0)])
+        return OrderBook(symbol, bids=[(110.9, 10_000.0)], asks=[(111.1, 10_000.0)])
 
 
 class ShallowOrderBookLoopFakeClient(LoopFakeClient):

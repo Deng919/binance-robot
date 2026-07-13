@@ -15,7 +15,32 @@ class RiskBrokerTests(unittest.TestCase):
         filt = SymbolFilter("DOGEUSDT", min_qty=1, step_size=1, min_notional=5)
         signal = TradeSignal("DOGEUSDT", "LONG", ScoreBreakdown(85, "A"), "DIRECT_BREAKOUT", 0.2, 0.18)
         qty = risk.size_position(equity=10000, signal=signal, symbol_filter=filt)
-        self.assertEqual(qty, 5000.0)
+        self.assertEqual(qty, 4918.0)
+
+    def test_position_size_reserves_entry_and_stop_exit_fees(self):
+        cfg = BotConfig.default()
+        risk = RiskManager(cfg)
+        filt = SymbolFilter("TESTUSDT", min_qty=0.001, step_size=0.001, min_notional=1.0)
+        signal = TradeSignal(
+            "TESTUSDT",
+            "LONG",
+            ScoreBreakdown(85, "A"),
+            "DIRECT_BREAKOUT",
+            100.0,
+            95.0,
+        )
+
+        quantity = risk.size_position(10_000.0, signal, filt)
+        fallback_pct = cfg.fallback_spread_cost_pct + cfg.fallback_slippage_pct
+        entry_fill = 100.0 * (1 + fallback_pct)
+        stop_exit_fill = 95.0 * (1 - fallback_pct)
+        estimated_loss = quantity * (
+            entry_fill - 95.0
+            + entry_fill * cfg.taker_fee_pct
+            + stop_exit_fill * cfg.taker_fee_pct
+        )
+
+        self.assertLessEqual(estimated_loss, 10_000.0 * cfg.a_grade_risk_pct)
 
     def test_daily_loss_circuit_breaker_blocks_entries(self):
         cfg = BotConfig.default()
@@ -266,8 +291,17 @@ class RiskBrokerTests(unittest.TestCase):
         filt = SymbolFilter("DOGEUSDT", min_qty=1, step_size=1, min_notional=5)
         signal = TradeSignal("DOGEUSDT", "LONG", ScoreBreakdown(85, "A"), "DIRECT_BREAKOUT", 10.0, 9.004)
         qty = risk.size_position(equity=10000, signal=signal, symbol_filter=filt)
-        self.assertEqual(qty, 100.0)
-        self.assertLessEqual(qty * abs(signal.entry_price - signal.stop_price), 10000 * cfg.a_grade_risk_pct)
+        self.assertEqual(qty, 98.0)
+        fallback_pct = cfg.fallback_spread_cost_pct + cfg.fallback_slippage_pct
+        entry_fill = signal.entry_price * (1 + fallback_pct)
+        stop_exit_fill = signal.stop_price * (1 - fallback_pct)
+        fee_risk = qty * (
+            entry_fill * cfg.taker_fee_pct + stop_exit_fill * cfg.taker_fee_pct
+        )
+        self.assertLessEqual(
+            qty * abs(entry_fill - signal.stop_price) + fee_risk,
+            10000 * cfg.a_grade_risk_pct,
+        )
 
     def test_size_position_respects_max_leverage_after_rounding(self):
         cfg = replace(BotConfig.default(), max_leverage=0.1)
@@ -287,7 +321,7 @@ class RiskBrokerTests(unittest.TestCase):
 
         qty = risk.size_position(equity=1000, signal=signal, symbol_filter=filt, open_positions=[open_position])
 
-        self.assertEqual(qty, 10.0)
+        self.assertEqual(qty, 9.0)
 
     def test_size_position_respects_portfolio_stop_risk_cap(self):
         cfg = replace(BotConfig.default(), max_portfolio_risk_pct=0.02)
@@ -298,7 +332,40 @@ class RiskBrokerTests(unittest.TestCase):
 
         qty = risk.size_position(equity=1000, signal=signal, symbol_filter=filt, open_positions=[open_position])
 
-        self.assertEqual(qty, 5.0)
+        self.assertEqual(qty, 4.0)
+
+    def test_available_risk_budget_uses_fill_price_for_existing_positions(self):
+        cfg = replace(
+            BotConfig.default(),
+            a_grade_risk_pct=0.008,
+            max_portfolio_risk_pct=0.025,
+        )
+        risk = RiskManager(cfg)
+        existing = Position(
+            "OLDUSDT",
+            "LONG",
+            0.05,
+            110.0,
+            95.0,
+            1,
+            "A",
+            "DIRECT_BREAKOUT",
+            110.0,
+            110.0,
+            reference_entry_price=100.0,
+        )
+        signal = TradeSignal(
+            "NEWUSDT",
+            "LONG",
+            ScoreBreakdown(85, "A"),
+            "DIRECT_BREAKOUT",
+            100.0,
+            95.0,
+        )
+
+        budget = risk.available_risk_budget(40.0, signal, [existing])
+
+        self.assertAlmostEqual(budget, 0.25)
 
     def test_paper_broker_can_close_partial_position(self):
         cfg = BotConfig.default()

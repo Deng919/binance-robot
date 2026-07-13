@@ -136,7 +136,18 @@ def run_replay_strategy_file(
             if quantity <= 0:
                 journal.write_event("risk_reject", {"symbol": candidate.symbol, "reason": "position_size_zero"})
                 continue
-            cost_reject = _cost_risk_reject(cfg, broker.cost_model, signal, quantity, order_book=None)
+            cost_reject = _cost_risk_reject(
+                cfg,
+                broker.cost_model,
+                signal,
+                quantity,
+                order_book=None,
+                risk_budget=risk.available_risk_budget(
+                    risk_equity,
+                    signal,
+                    list(broker.positions.values()),
+                ),
+            )
             if cost_reject is not None:
                 journal.write_event("risk_reject", cost_reject)
                 continue
@@ -333,7 +344,19 @@ def run_paper_strategy_loop(
                 journal.write_event("risk_reject", {"symbol": candidate.symbol, "reason": "position_size_zero"})
                 continue
             entry_order_book = _safe_order_book(client, candidate.symbol)
-            cost_reject = _cost_risk_reject(cfg, broker.cost_model, signal, quantity, order_book=entry_order_book)
+            cost_reject = _cost_risk_reject(
+                cfg,
+                broker.cost_model,
+                signal,
+                quantity,
+                order_book=entry_order_book,
+                risk_budget=risk.available_risk_budget(
+                    risk_equity,
+                    signal,
+                    list(broker.positions.values()),
+                ),
+                require_order_book=bool(getattr(cfg, "enable_live_costs", False)),
+            )
             if cost_reject is not None:
                 journal.write_event("risk_reject", cost_reject)
                 continue
@@ -813,7 +836,12 @@ def _cost_risk_reject(
     signal: TradeSignal,
     quantity: float,
     order_book: Any | None,
+    risk_budget: float | None = None,
+    require_order_book: bool = False,
 ) -> dict[str, Any] | None:
+    entry_order_type = str(getattr(cfg, "entry_order_type", "MARKET")).upper()
+    if require_order_book and entry_order_type == "MARKET" and not _usable_order_book(order_book, signal.direction):
+        return {"symbol": signal.symbol, "reason": "order_book_unavailable"}
     entry_fill, exit_fill = _estimate_round_trip_fills(cfg, cost_model, signal, quantity, order_book)
     if not getattr(entry_fill, "depth_sufficient", True):
         return {
@@ -840,6 +868,30 @@ def _cost_risk_reject(
             "slippage_pct": round(slippage_pct, 8),
             "max_slippage_pct": max_slippage_pct,
         }
+    if risk_budget is not None:
+        stop_distance = (
+            max(0.0, entry_fill.price - signal.stop_price)
+            if signal.direction == "LONG"
+            else max(0.0, signal.stop_price - entry_fill.price)
+        )
+        stop_exit = cost_model.estimate_fill(
+            symbol=signal.symbol,
+            side="SELL" if signal.direction == "LONG" else "BUY",
+            quantity=quantity,
+            reference_price=signal.stop_price,
+            order_type=str(getattr(cfg, "exit_order_type", "MARKET")).upper(),
+            order_book=None,
+        )
+        estimated_stop_loss = stop_distance * quantity + entry_fill.fee + stop_exit.fee
+        if estimated_stop_loss > max(0.0, float(risk_budget)) * 1.000001:
+            return {
+                "symbol": signal.symbol,
+                "reason": "post_fill_risk_budget_exceeded",
+                "estimated_stop_loss": round(estimated_stop_loss, 8),
+                "risk_budget": round(max(0.0, float(risk_budget)), 8),
+                "fill_price": round(entry_fill.price, 12),
+                "stop_price": round(signal.stop_price, 12),
+            }
     min_ratio = max(0.0, float(getattr(cfg, "min_stop_cost_ratio", 0.0)))
     if min_ratio <= 0:
         return None
@@ -907,6 +959,13 @@ def _cost_pct(cost: float, notional: float) -> float:
     if notional <= 0:
         return 0.0
     return max(0.0, float(cost)) / notional
+
+
+def _usable_order_book(order_book: Any | None, direction: str) -> bool:
+    if order_book is None or float(getattr(order_book, "mid_price", 0.0)) <= 0:
+        return False
+    levels = getattr(order_book, "asks" if direction == "LONG" else "bids", None)
+    return bool(levels)
 
 
 def _replay_exit(position: Position, exit_candle: Candle) -> tuple[float, str]:

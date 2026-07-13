@@ -62,10 +62,32 @@ class RiskManager:
         if equity <= 0 or signal.entry_price <= 0 or self.cfg.max_leverage <= 0 or risk_pct <= 0:
             return 0.0
         risk_budget = equity * risk_pct
-        stop_distance = abs(signal.entry_price - signal.stop_price)
+        entry_order_type = str(self.cfg.entry_order_type).upper()
+        exit_order_type = str(self.cfg.exit_order_type).upper()
+        fallback_pct = max(0.0, self.cfg.fallback_spread_cost_pct) + max(0.0, self.cfg.fallback_slippage_pct)
+        entry_fill_price = signal.entry_price
+        if entry_order_type == "MARKET":
+            entry_fill_price *= 1 + fallback_pct if signal.direction == "LONG" else 1 - fallback_pct
+        stop_exit_price = signal.stop_price
+        if exit_order_type == "MARKET":
+            stop_exit_price *= 1 - fallback_pct if signal.direction == "LONG" else 1 + fallback_pct
+        stop_distance = (
+            max(0.0, entry_fill_price - signal.stop_price)
+            if signal.direction == "LONG"
+            else max(0.0, signal.stop_price - entry_fill_price)
+        )
         if stop_distance <= 0:
             return 0.0
-        raw_quantity = risk_budget / stop_distance
+        entry_fee_rate = self.cfg.maker_fee_pct if entry_order_type == "LIMIT" else self.cfg.taker_fee_pct
+        exit_fee_rate = self.cfg.maker_fee_pct if exit_order_type == "LIMIT" else self.cfg.taker_fee_pct
+        risk_per_unit = (
+            stop_distance
+            + entry_fill_price * max(0.0, entry_fee_rate)
+            + stop_exit_price * max(0.0, exit_fee_rate)
+        )
+        if risk_per_unit <= 0:
+            return 0.0
+        raw_quantity = risk_budget / risk_per_unit
         positions = list(open_positions or [])
         open_notional = sum(max(0.0, position.entry_price * position.quantity) for position in positions)
         remaining_notional = max(0.0, equity * self.cfg.max_leverage - open_notional)
@@ -76,17 +98,34 @@ class RiskManager:
         max_portfolio_risk = equity * portfolio_risk_pct
         if portfolio_risk_pct > 0:
             remaining_portfolio_risk = max(0.0, max_portfolio_risk - current_portfolio_risk)
-            quantity = min(quantity, remaining_portfolio_risk / stop_distance)
+            quantity = min(quantity, remaining_portfolio_risk / risk_per_unit)
         rounded = symbol_filter.round_quantity(quantity + 1e-9)
         if not symbol_filter.valid_notional(rounded, signal.entry_price):
             return 0.0
         if rounded * signal.entry_price > equity * self.cfg.max_leverage * 1.000001:
             return 0.0
-        if rounded * stop_distance > risk_budget * 1.000001:
+        if rounded * risk_per_unit > risk_budget * 1.000001:
             return 0.0
-        if portfolio_risk_pct > 0 and current_portfolio_risk + rounded * stop_distance > max_portfolio_risk * 1.000001:
+        if portfolio_risk_pct > 0 and current_portfolio_risk + rounded * risk_per_unit > max_portfolio_risk * 1.000001:
             return 0.0
         return rounded
+
+    def available_risk_budget(
+        self,
+        equity: float,
+        signal: TradeSignal,
+        open_positions: list[Position] | None = None,
+    ) -> float:
+        if equity <= 0:
+            return 0.0
+        risk_pct = self.cfg.a_grade_risk_pct if signal.score.grade == "A" else self.cfg.b_grade_risk_pct
+        per_trade_budget = max(0.0, equity * risk_pct)
+        portfolio_risk_pct = max(0.0, float(getattr(self.cfg, "max_portfolio_risk_pct", 0.0)))
+        if portfolio_risk_pct <= 0:
+            return per_trade_budget
+        current_risk = sum(_position_stop_risk(position) for position in open_positions or [])
+        remaining_portfolio_budget = max(0.0, equity * portfolio_risk_pct - current_risk)
+        return min(per_trade_budget, remaining_portfolio_budget)
 
     def mark_position_opened(self) -> None:
         self.entries_today += 1
@@ -100,7 +139,7 @@ class RiskManager:
 
 
 def _position_stop_risk(position: Position) -> float:
-    entry_basis = float(position.reference_entry_price or position.entry_price)
+    entry_basis = float(position.entry_price)
     if position.direction == "LONG":
         distance = max(0.0, entry_basis - position.stop_price)
     else:
