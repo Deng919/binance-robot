@@ -52,6 +52,10 @@ def build_replay_payload(
             symbol: [_candle_payload(candle) for candle in candles_by_symbol[symbol]]
             for symbol in symbols_with_candles
         },
+        "ticker_history": {
+            symbol: _derived_ticker_history(candles_by_symbol[symbol])
+            for symbol in symbols_with_candles
+        },
     }
     if latest_metrics:
         payload["metrics"] = latest_metrics
@@ -137,3 +141,20 @@ def _candle_payload(candle: Candle) -> list[float]:
         candle.close,
         candle.volume,
     ]
+
+
+def _derived_ticker_history(candles: list[Candle]) -> list[dict[str, float | int]]:
+    rows: list[dict[str, float | int]] = []
+    for index, candle in enumerate(candles):
+        window = candles[max(0, index - 287) : index + 1]
+        base_close = window[0].close if window else 0.0
+        change = candle.close / base_close - 1.0 if base_close > 0 else 0.0
+        rows.append(
+            {
+                "timestamp": candle.open_time,
+                "last_price": candle.close,
+                "quote_volume_24h": sum(max(0.0, row.close * row.volume) for row in window),
+                "price_change_pct_24h": change,
+            }
+        )
+    return rows

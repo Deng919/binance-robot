@@ -93,7 +93,8 @@ def run_replay_strategy_file(
         closed_count += closed
 
         signal_candles_by_symbol = _closed_signal_candles_by_symbol(visible_candles_by_symbol)
-        candidates = build_candidates(cfg, filters, tickers, signal_candles_by_symbol)
+        step_tickers = _replay_tickers_for_signal_candles(data, tickers, signal_candles_by_symbol)
+        candidates = build_candidates(cfg, filters, step_tickers, signal_candles_by_symbol)
         candidates = _apply_candidate_metrics(candidates, _replay_metrics_for_signal_candles(data, signal_candles_by_symbol))
         market_regime = market_regime_override or _infer_candidate_regime(
             candidates,
@@ -159,11 +160,21 @@ def run_replay_strategy_file(
                 stop_price=signal.stop_price,
                 grade=signal.score.grade,
                 entry_mode=signal.entry_mode,
-                timestamp=candles[-1].open_time,
+                timestamp=visible_candles_by_symbol[candidate.symbol][-1].open_time,
                 funding_rate=candidate.funding_rate,
             )
             risk.mark_position_opened()
             journal.write_event("open_position", asdict(position))
+            first_bar_closed, _, _ = _update_open_positions(
+                cfg,
+                broker,
+                risk,
+                journal,
+                {candidate.symbol: [visible_candles_by_symbol[candidate.symbol][-1]]},
+                client=None,
+                include_open_candle=True,
+            )
+            closed_count += first_bar_closed
 
     for symbol, position in list(broker.positions.items()):
         candles = full_candles_by_symbol.get(symbol, [])
@@ -420,6 +431,35 @@ def _parse_replay_market_data(
         for symbol, rows in data["candles"].items()
     }
     return filters, tickers, candles_by_symbol
+
+
+def _replay_tickers_for_signal_candles(
+    data: dict[str, Any],
+    legacy_tickers: list[MarketSnapshot],
+    signal_candles_by_symbol: dict[str, list[Candle]],
+) -> list[MarketSnapshot]:
+    history = data.get("ticker_history")
+    if not isinstance(history, dict):
+        return legacy_tickers
+    tickers: list[MarketSnapshot] = []
+    for symbol, candles in signal_candles_by_symbol.items():
+        if not candles:
+            continue
+        row = _latest_historical_metrics(history.get(symbol), candles[-1].open_time)
+        if row is None:
+            continue
+        try:
+            tickers.append(
+                MarketSnapshot(
+                    symbol=symbol,
+                    last_price=float(row["last_price"]),
+                    quote_volume_24h=float(row["quote_volume_24h"]),
+                    price_change_pct_24h=float(row["price_change_pct_24h"]),
+                )
+            )
+        except (KeyError, TypeError, ValueError):
+            continue
+    return tickers
 
 
 def _candidate_event(candidate: Candidate) -> dict[str, Any]:
@@ -983,6 +1023,7 @@ def _update_open_positions(
     journal: JsonlJournal,
     candles_by_symbol: dict[str, list[Candle]],
     client: Any | None = None,
+    include_open_candle: bool = False,
 ) -> tuple[int, set[str], dict[str, int]]:
     closed = 0
     closed_symbols: set[str] = set()
@@ -992,6 +1033,29 @@ def _update_open_positions(
         if not candles:
             continue
         latest = candles[-1]
+        if latest.open_time < position.opened_at or (
+            latest.open_time == position.opened_at and not include_open_candle
+        ):
+            continue
+        stop_hit = (
+            latest.low <= position.stop_price
+            if position.direction == "LONG"
+            else latest.high >= position.stop_price
+        )
+        if stop_hit:
+            trade = broker.close_position(
+                symbol,
+                price=position.stop_price,
+                reason="STOP",
+                timestamp=latest.open_time,
+                order_book=_safe_order_book(client, symbol),
+            )
+            risk.mark_realized_pnl(trade.net_pnl)
+            journal.write_event("closed_trade", asdict(trade))
+            closed += 1
+            closed_symbols.add(symbol)
+            stopped_symbols[symbol] = latest.open_time
+            continue
         position.highest_price = max(position.highest_price, latest.high)
         position.lowest_price = min(position.lowest_price, latest.low)
         partial_closed = _apply_profit_management(cfg, broker, risk, journal, symbol, position, latest)

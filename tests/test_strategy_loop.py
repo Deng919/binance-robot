@@ -13,6 +13,8 @@ from bot.cost_model import CostModel, FeeRates, OrderBook
 from bot.journal import JsonlJournal
 from bot.models import Candidate, Candle, MarketSnapshot, ScoreBreakdown, SymbolFilter, TradeSignal
 from bot.models import Position
+from bot.paper_broker import PaperBroker
+from bot.risk import RiskManager
 from bot.runner import (
     _build_trade_signal,
     _cost_risk_reject,
@@ -35,6 +37,126 @@ def _breakout_replay_candles() -> list[list[float]]:
 
 
 class StrategyLoopTests(unittest.TestCase):
+    def test_replay_checks_first_candle_after_entry_for_stop(self):
+        candles = _breakout_replay_candles()
+        candles[-1] = [71, 111.0, 112.0, 90.0, 110.0, 900.0]
+        replay_data = {
+            "market_regime": "STRONG",
+            "tickers": [{
+                "symbol": "DOGEUSDT",
+                "last_price": 110.0,
+                "quote_volume_24h": 80_000_000,
+                "price_change_pct_24h": 0.18,
+            }],
+            "filters": {"DOGEUSDT": {"min_qty": 1, "step_size": 1, "min_notional": 5}},
+            "candles": {"DOGEUSDT": candles},
+            "metrics": {"DOGEUSDT": {
+                "oi_change": 0.03,
+                "taker_buy_sell_ratio": 1.8,
+                "funding_rate": 0.0,
+                "long_short_ratio": 1.2,
+                "is_basket_leader": True,
+            }},
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "first-bar-stop.json"
+            path.write_text(json.dumps(replay_data), encoding="utf-8")
+            journal = JsonlJournal(Path(tmp) / "events.jsonl")
+
+            run_replay_strategy_file(BotConfig.default(), path, journal)
+            trades = [row["data"] for row in journal.read_events() if row["type"] == "closed_trade"]
+
+        self.assertEqual(len(trades), 1)
+        self.assertEqual(trades[0]["exit_reason"], "STOP")
+
+    def test_replay_does_not_use_future_ticker_volume_for_earlier_signal(self):
+        candles = _breakout_replay_candles()
+        replay_data = {
+            "market_regime": "STRONG",
+            "tickers": [{
+                "symbol": "DOGEUSDT",
+                "last_price": 115.0,
+                "quote_volume_24h": 80_000_000,
+                "price_change_pct_24h": 0.18,
+            }],
+            "ticker_history": {
+                "DOGEUSDT": [
+                    {
+                        "timestamp": 70,
+                        "last_price": 111.0,
+                        "quote_volume_24h": 1_000_000,
+                        "price_change_pct_24h": 0.11,
+                    },
+                    {
+                        "timestamp": 71,
+                        "last_price": 115.0,
+                        "quote_volume_24h": 80_000_000,
+                        "price_change_pct_24h": 0.18,
+                    },
+                ]
+            },
+            "filters": {"DOGEUSDT": {"min_qty": 1, "step_size": 1, "min_notional": 5}},
+            "candles": {"DOGEUSDT": candles},
+            "metrics": {"DOGEUSDT": {
+                "oi_change": 0.03,
+                "taker_buy_sell_ratio": 1.8,
+                "funding_rate": 0.0,
+                "long_short_ratio": 1.2,
+                "is_basket_leader": True,
+            }},
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "future-ticker.json"
+            path.write_text(json.dumps(replay_data), encoding="utf-8")
+            journal = JsonlJournal(Path(tmp) / "events.jsonl")
+
+            run_replay_strategy_file(BotConfig.default(), path, journal)
+            rows = list(journal.read_events())
+
+        self.assertFalse(any(row["type"] == "open_position" for row in rows))
+
+    def test_ambiguous_candle_stops_before_partial_target_for_long_and_short(self):
+        cfg = replace(
+            BotConfig.default(),
+            partial_take_profit_r=1.0,
+            partial_take_profit_pct=0.5,
+            breakeven_activation_r=0.0,
+        )
+        cases = [
+            ("LONG", 95.0, Candle(2, 100.0, 106.0, 94.0, 100.0, 100.0)),
+            ("SHORT", 105.0, Candle(2, 100.0, 106.0, 94.0, 100.0, 100.0)),
+        ]
+        for direction, stop_price, candle in cases:
+            with self.subTest(direction=direction), tempfile.TemporaryDirectory() as tmp:
+                broker = PaperBroker(cfg)
+                broker.open_position(
+                    "TESTUSDT",
+                    direction,
+                    10.0,
+                    100.0,
+                    stop_price,
+                    "A",
+                    "DIRECT_BREAKOUT",
+                    1,
+                    order_type="LIMIT",
+                )
+                risk = RiskManager(cfg)
+                journal = JsonlJournal(Path(tmp) / "events.jsonl")
+
+                _update_open_positions(
+                    cfg,
+                    broker,
+                    risk,
+                    journal,
+                    {"TESTUSDT": [candle]},
+                    client=None,
+                )
+                trades = [row["data"] for row in journal.read_events() if row["type"] == "closed_trade"]
+
+                self.assertEqual(len(trades), 1)
+                self.assertEqual(trades[0]["exit_reason"], "STOP")
+                self.assertEqual(trades[0]["quantity"], 10.0)
+
     def test_cost_risk_reject_uses_fill_to_stop_risk_budget(self):
         cfg = replace(BotConfig.default(), a_grade_risk_pct=0.008)
         signal = TradeSignal(

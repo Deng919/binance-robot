@@ -25,6 +25,9 @@ class ReplayCaptureTests(unittest.TestCase):
         self.assertEqual(payload["candles"]["DOGEUSDT"][0][0], 1000)
         self.assertEqual(payload["metrics_history"]["DOGEUSDT"][1]["timestamp"], 1300)
         self.assertEqual(payload["metrics_history"]["DOGEUSDT"][1]["taker_buy_sell_ratio"], 1.7)
+        self.assertEqual(payload["ticker_history"]["DOGEUSDT"][1]["timestamp"], 1300)
+        self.assertEqual(payload["ticker_history"]["DOGEUSDT"][1]["last_price"], 1.1)
+        self.assertAlmostEqual(payload["ticker_history"]["DOGEUSDT"][1]["quote_volume_24h"], 254.0)
 
 
 class ReplayCaptureFakeClient:
