@@ -38,7 +38,7 @@ extreme_long_short_ratio: 2.5
 max_concurrent_positions: 3
 max_daily_entries: 3
 max_same_direction_positions: 2
-max_portfolio_risk_pct: 0.02
+max_portfolio_risk_pct: 0.025
 daily_max_loss_pct: 0.08
 max_leverage: 3
 max_slippage_pct: 0.0025

@@ -190,7 +190,7 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(aggressive.max_concurrent_positions, 3)
         self.assertEqual(aggressive.max_daily_entries, 3)
         self.assertEqual(aggressive.max_same_direction_positions, 2)
-        self.assertEqual(aggressive.max_portfolio_risk_pct, 0.02)
+        self.assertEqual(aggressive.max_portfolio_risk_pct, 0.025)
         self.assertEqual(aggressive.min_24h_quote_volume_usdt, 35_000_000.0)
         self.assertEqual(aggressive.min_entry_score, 60)
         self.assertEqual(aggressive.atr_stop_multiplier, 1.4)
