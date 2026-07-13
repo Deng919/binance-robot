@@ -196,7 +196,7 @@ def load_config(path: str | Path | None = None) -> BotConfig:
         return defaults
     cfg_path = Path(path)
     if not cfg_path.exists():
-        return defaults
+        raise FileNotFoundError(f"config file not found: {cfg_path}")
     overrides = _parse_yaml_subset(cfg_path.read_text(encoding="utf-8"))
     values = {field.name: getattr(defaults, field.name) for field in fields(BotConfig)}
     annotations = get_type_hints(BotConfig)

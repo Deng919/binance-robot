@@ -6,6 +6,13 @@ from bot.config import BotConfig, load_config
 
 
 class ConfigTests(unittest.TestCase):
+    def test_load_config_rejects_explicit_missing_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            missing = Path(tmp) / "missing.yaml"
+
+            with self.assertRaises(FileNotFoundError):
+                load_config(missing)
+
     def test_default_config_matches_aggressive_paper_profile(self):
         cfg = BotConfig.default()
         self.assertEqual(cfg.mode, "paper")

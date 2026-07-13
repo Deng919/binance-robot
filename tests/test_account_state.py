@@ -1,7 +1,9 @@
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from bot.account_state import build_account_snapshot, load_account_snapshot, save_account_snapshot
 from bot.config import BotConfig
@@ -55,6 +57,8 @@ class AccountStateTests(unittest.TestCase):
             entry_spread_cost=0.0005,
             funding_rate=0.0001,
         )
+        position.highest_price = 0.061
+        position.lowest_price = 0.037
         risk_state = {"day_bucket": 123, "realized_pnl_today": -1.5, "consecutive_losses": 2}
         snapshot = build_account_snapshot(
             cfg,
@@ -76,8 +80,30 @@ class AccountStateTests(unittest.TestCase):
         self.assertAlmostEqual(loaded["positions"][0]["entry_slippage_cost"], 0.001)
         self.assertAlmostEqual(loaded["positions"][0]["entry_spread_cost"], 0.0005)
         self.assertAlmostEqual(loaded["positions"][0]["funding_rate"], 0.0001)
+        self.assertAlmostEqual(loaded["positions"][0]["highest_price"], 0.061)
+        self.assertAlmostEqual(loaded["positions"][0]["lowest_price"], 0.037)
         self.assertAlmostEqual(loaded["equity"], snapshot["equity"])
         self.assertEqual(loaded["risk_state"], risk_state)
+
+    def test_save_account_snapshot_uses_atomic_replace(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "account-state.json"
+            snapshot = {"version": 2, "cash": 0.0, "positions": []}
+
+            with patch("bot.account_state.os.replace", wraps=os.replace) as replace_mock:
+                save_account_snapshot(path, snapshot)
+
+            replace_mock.assert_called_once()
+            self.assertEqual(load_account_snapshot(path)["cash"], 0.0)
+            self.assertEqual(list(path.parent.glob(f".{path.name}.*.tmp")), [])
+
+    def test_load_account_snapshot_rejects_malformed_structure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "account-state.json"
+            path.write_text(json.dumps({"version": 2, "cash": "invalid", "positions": {}}), encoding="utf-8")
+
+            with self.assertRaises(ValueError):
+                load_account_snapshot(path)
 
     def test_load_legacy_snapshot_defaults_missing_entry_reference_basis_to_zero(self):
         legacy = {

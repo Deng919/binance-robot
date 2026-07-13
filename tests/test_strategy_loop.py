@@ -21,6 +21,7 @@ from bot.runner import (
     _enrich_live_candidates,
     _live_exit,
     _positions_from_snapshot,
+    _restore_loop_account_state,
     _update_open_positions,
     run_paper_strategy_loop,
     run_replay_strategy_file,
@@ -228,6 +229,49 @@ class StrategyLoopTests(unittest.TestCase):
         )
 
         self.assertAlmostEqual(positions["BUSUSDT"].entry_reference_basis_cost, 0.0648)
+
+    def test_positions_from_snapshot_restores_recorded_extrema(self):
+        positions = _positions_from_snapshot(
+            [{
+                "symbol": "BUSUSDT",
+                "direction": "LONG",
+                "quantity": 24.0,
+                "entry_price": 0.2589,
+                "mark_price": 0.2569,
+                "stop_price": 0.25,
+                "opened_at": 1,
+                "highest_price": 0.31,
+                "lowest_price": 0.22,
+            }]
+        )
+
+        self.assertEqual(positions["BUSUSDT"].highest_price, 0.31)
+        self.assertEqual(positions["BUSUSDT"].lowest_price, 0.22)
+
+    def test_positions_from_snapshot_rejects_malformed_position(self):
+        with self.assertRaises(ValueError):
+            _positions_from_snapshot([{"symbol": "BUSUSDT", "quantity": "bad"}])
+
+    def test_restore_account_state_preserves_zero_cash(self):
+        cfg = BotConfig.default()
+        broker = PaperBroker(cfg)
+        risk = RiskManager(cfg)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "account-state.json"
+            path.write_text(json.dumps({"version": 2, "cash": 0.0, "positions": []}), encoding="utf-8")
+
+            _restore_loop_account_state(path, broker, risk, {})
+
+        self.assertEqual(broker.cash, 0.0)
+
+    def test_restore_account_state_rejects_missing_cash(self):
+        cfg = BotConfig.default()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "account-state.json"
+            path.write_text(json.dumps({"version": 2, "positions": []}), encoding="utf-8")
+
+            with self.assertRaises(ValueError):
+                _restore_loop_account_state(path, PaperBroker(cfg), RiskManager(cfg), {})
 
     def test_build_trade_signal_uses_second_entry_mode_and_structure_stop(self):
         candles = []

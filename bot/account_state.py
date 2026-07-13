@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import json
+import math
+import os
+import tempfile
 import time
 from pathlib import Path
 from typing import Any
@@ -82,13 +85,34 @@ def position_snapshot(cfg: BotConfig, position: Position, mark_price: float) -> 
         "initial_stop_price": round(position.initial_stop_price or position.stop_price, 12),
         "partial_take_profit_done": bool(position.partial_take_profit_done),
         "breakeven_stop_set": bool(position.breakeven_stop_set),
+        "highest_price": round(position.highest_price, 12),
+        "lowest_price": round(position.lowest_price, 12),
     }
 
 
 def save_account_snapshot(path: str | Path, snapshot: dict[str, Any]) -> None:
     state_path = Path(path)
     state_path.parent.mkdir(parents=True, exist_ok=True)
-    state_path.write_text(json.dumps(snapshot, ensure_ascii=False, indent=2, sort_keys=True), encoding="utf-8")
+    payload = json.dumps(snapshot, ensure_ascii=False, indent=2, sort_keys=True, allow_nan=False)
+    temp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=state_path.parent,
+            prefix=f".{state_path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            temp_path = Path(handle.name)
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp_path, state_path)
+        temp_path = None
+    finally:
+        if temp_path is not None:
+            temp_path.unlink(missing_ok=True)
 
 
 def load_account_snapshot(path: str | Path) -> dict[str, Any]:
@@ -96,10 +120,26 @@ def load_account_snapshot(path: str | Path) -> dict[str, Any]:
     if not state_path.exists():
         return empty_account_snapshot()
     snapshot = json.loads(state_path.read_text(encoding="utf-8"))
+    _validate_account_snapshot(snapshot)
     for position in snapshot.get("positions", []):
         if isinstance(position, dict):
             position.setdefault("entry_reference_basis_cost", 0.0)
     return snapshot
+
+
+def _validate_account_snapshot(snapshot: Any) -> None:
+    if not isinstance(snapshot, dict):
+        raise ValueError("account snapshot must be an object")
+    if "cash" in snapshot:
+        cash = snapshot.get("cash")
+        if not isinstance(cash, (int, float)) or isinstance(cash, bool) or not math.isfinite(float(cash)):
+            raise ValueError("account snapshot cash must be a finite number")
+    positions = snapshot.get("positions")
+    if not isinstance(positions, list) or any(not isinstance(row, dict) for row in positions):
+        raise ValueError("account snapshot positions must be a list of objects")
+    risk_state = snapshot.get("risk_state")
+    if risk_state is not None and not isinstance(risk_state, dict):
+        raise ValueError("account snapshot risk_state must be an object")
 
 
 def empty_account_snapshot() -> dict[str, Any]:

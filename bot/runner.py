@@ -1217,13 +1217,13 @@ def _restore_loop_account_state(
 ) -> None:
     if account_state_path is None:
         return
-    try:
-        snapshot = load_account_snapshot(account_state_path)
-    except Exception:
+    if not Path(account_state_path).exists():
         return
+    snapshot = load_account_snapshot(account_state_path)
     cash = snapshot.get("cash")
-    if isinstance(cash, (int, float)) and cash > 0:
-        broker.cash = float(cash)
+    if not isinstance(cash, (int, float)) or isinstance(cash, bool):
+        raise ValueError("account snapshot cash must be a finite number")
+    broker.cash = float(cash)
     broker.positions.update(_positions_from_snapshot(snapshot.get("positions", [])))
     risk_state = snapshot.get("risk_state")
     if not isinstance(risk_state, dict):
@@ -1255,23 +1255,34 @@ def _restore_loop_account_state(
 
 def _positions_from_snapshot(rows: Any) -> dict[str, Position]:
     if not isinstance(rows, list):
-        return {}
+        raise ValueError("snapshot positions must be a list")
     positions: dict[str, Position] = {}
-    for row in rows:
+    for index, row in enumerate(rows):
         if not isinstance(row, dict):
-            continue
+            raise ValueError(f"snapshot position {index} must be an object")
         try:
+            symbol = str(row["symbol"]).strip().upper()
+            direction = str(row["direction"]).upper()
+            quantity = float(row["quantity"])
+            entry_price = float(row["entry_price"])
+            stop_price = float(row["stop_price"])
+            opened_at = int(row["opened_at"])
+            if not symbol or direction not in {"LONG", "SHORT"}:
+                raise ValueError("invalid symbol or direction")
+            if quantity <= 0 or entry_price <= 0 or stop_price <= 0 or opened_at < 0:
+                raise ValueError("invalid quantity, price, stop, or timestamp")
+            mark_price = float(row.get("mark_price", entry_price))
             position = Position(
-                symbol=str(row["symbol"]),
-                direction=row["direction"],
-                quantity=float(row["quantity"]),
-                entry_price=float(row["entry_price"]),
-                stop_price=float(row["stop_price"]),
-                opened_at=int(row["opened_at"]),
+                symbol=symbol,
+                direction=direction,
+                quantity=quantity,
+                entry_price=entry_price,
+                stop_price=stop_price,
+                opened_at=opened_at,
                 grade=row.get("grade", "B"),
                 entry_mode=row.get("entry_mode", "DIRECT_BREAKOUT"),
-                highest_price=max(float(row.get("entry_price", 0.0)), float(row.get("mark_price", 0.0))),
-                lowest_price=min(float(row.get("entry_price", 0.0)), float(row.get("mark_price", row.get("entry_price", 0.0)))),
+                highest_price=float(row.get("highest_price", max(entry_price, mark_price))),
+                lowest_price=float(row.get("lowest_price", min(entry_price, mark_price))),
                 reference_entry_price=float(row.get("reference_entry_price", row.get("entry_price", 0.0))),
                 entry_fee=float(row.get("entry_fee", 0.0)),
                 entry_reference_basis_cost=float(row.get("entry_reference_basis_cost", 0.0)),
@@ -1285,8 +1296,8 @@ def _positions_from_snapshot(rows: Any) -> dict[str, Position]:
                 partial_take_profit_done=bool(row.get("partial_take_profit_done", False)),
                 breakeven_stop_set=bool(row.get("breakeven_stop_set", False)),
             )
-        except Exception:
-            continue
+        except (KeyError, TypeError, ValueError, OverflowError) as exc:
+            raise ValueError(f"invalid snapshot position at index {index}: {exc}") from exc
         positions[position.symbol] = position
     return positions
 
