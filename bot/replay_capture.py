@@ -24,6 +24,7 @@ def build_replay_payload(
     selected_limit = max(1, int(limit if limit is not None else cfg.market_data_limit))
 
     candles_by_symbol: dict[str, list[Candle]] = {}
+    trend_candles_by_symbol: dict[str, list[Candle]] = {}
     metrics_history: dict[str, list[dict[str, Any]]] = {}
     latest_metrics: dict[str, dict[str, Any]] = {}
     for symbol in selected_symbols:
@@ -31,6 +32,20 @@ def build_replay_payload(
         if not isinstance(candles, list) or not candles:
             continue
         candles_by_symbol[symbol] = candles
+        if str(getattr(cfg, "direct_breakout_trend_filter_mode", "off")).lower() == "hard":
+            if selected_interval == cfg.medium_term_interval:
+                trend_candles = candles
+            else:
+                try:
+                    trend_candles = client.klines(
+                        symbol,
+                        cfg.medium_term_interval,
+                        cfg.medium_term_kline_limit,
+                    )
+                except Exception:
+                    trend_candles = []
+            if isinstance(trend_candles, list) and trend_candles:
+                trend_candles_by_symbol[symbol] = trend_candles
         if include_metrics:
             rows = _safe_historical_metrics(client, symbol, selected_interval, candles, selected_limit)
             if rows:
@@ -61,6 +76,11 @@ def build_replay_payload(
         payload["metrics"] = latest_metrics
     if metrics_history:
         payload["metrics_history"] = metrics_history
+    if trend_candles_by_symbol:
+        payload["trend_candles"] = {
+            symbol: [_candle_payload(candle) for candle in candles]
+            for symbol, candles in trend_candles_by_symbol.items()
+        }
     return payload
 
 

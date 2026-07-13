@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, fields, replace
@@ -38,7 +39,12 @@ from bot.scanner import build_candidates
 from bot.scoring import score_candidate
 from bot.second_entry import second_entry_structure_stop, second_entry_trend_long, second_entry_trend_short
 from bot.strategy import signal_reject_reason
-from bot.trend_context import TrendContext, TrendContextLoader
+from bot.trend_context import (
+    TrendContext,
+    TrendContextLoader,
+    analyze_completed_trend,
+    completed_candles,
+)
 
 
 def run_dry_scan(cfg: BotConfig, client: Any, journal: JsonlJournal, iterations: int) -> int:
@@ -122,10 +128,31 @@ def run_replay_strategy_file(
                 continue
             journal.write_event("candidate", _candidate_event(candidate))
             signal = _first_tradeable_signal(cfg, candidate, candles, direction, market_regime)
-            journal.write_event("signal", asdict(signal))
+            trend_context = _replay_direct_breakout_trend_context(
+                cfg,
+                data,
+                candidate.symbol,
+                candles[-1].open_time,
+            )
+            signal_event = asdict(signal)
+            if signal.entry_mode == "DIRECT_BREAKOUT" and trend_context is not None:
+                signal_event["direct_breakout_trend"] = asdict(trend_context)
+            journal.write_event("signal", signal_event)
             reject_reason = signal_reject_reason(cfg, signal, market_regime)
             if reject_reason is not None:
                 journal.write_event("signal_reject", _signal_reject_event(signal, market_regime, reject_reason))
+                continue
+            trend_reject = _direct_breakout_trend_reject_reason(cfg, signal, trend_context)
+            if trend_reject is not None:
+                journal.write_event(
+                    "signal_reject",
+                    _signal_reject_event(
+                        signal,
+                        market_regime,
+                        trend_reject,
+                        direct_breakout_trend=trend_context,
+                    ),
+                )
                 continue
             if not risk.can_open_new_position(
                 risk_equity,
@@ -549,6 +576,32 @@ def _replay_tickers_for_signal_candles(
         except (KeyError, TypeError, ValueError):
             continue
     return tickers
+
+
+def _replay_direct_breakout_trend_context(
+    cfg: BotConfig,
+    data: dict[str, Any],
+    symbol: str,
+    signal_time: int,
+) -> TrendContext | None:
+    if str(getattr(cfg, "direct_breakout_trend_filter_mode", "off")).lower() != "hard":
+        return None
+    history = data.get("trend_candles")
+    if not isinstance(history, dict):
+        return None
+    rows = history.get(symbol)
+    if not isinstance(rows, list):
+        return None
+    try:
+        candles = [
+            Candle(int(row[0]), float(row[1]), float(row[2]), float(row[3]), float(row[4]), float(row[5]))
+            for row in rows
+        ]
+        eligible = completed_candles(candles, cfg.medium_term_interval, int(signal_time))
+        context = analyze_completed_trend(symbol, eligible)
+        return replace(context, source="replay", stale=False) if context is not None else None
+    except (TypeError, ValueError, IndexError):
+        return None
 
 
 def _candidate_event(candidate: Candidate) -> dict[str, Any]:
@@ -1486,6 +1539,32 @@ def _positions_from_snapshot(rows: Any) -> dict[str, Position]:
                 partial_take_profit_done=bool(row.get("partial_take_profit_done", False)),
                 breakeven_stop_set=bool(row.get("breakeven_stop_set", False)),
             )
+            numeric_values = [
+                position.quantity,
+                position.entry_price,
+                position.stop_price,
+                position.highest_price,
+                position.lowest_price,
+                position.reference_entry_price,
+                position.entry_fee,
+                position.entry_reference_basis_cost,
+                position.entry_slippage_cost,
+                position.entry_spread_cost,
+                position.funding_rate,
+                position.initial_quantity,
+                position.initial_stop_price,
+            ]
+            if any(not math.isfinite(value) for value in numeric_values):
+                raise ValueError("position contains a non-finite number")
+            if position.highest_price <= 0 or position.lowest_price <= 0 or position.highest_price < position.lowest_price:
+                raise ValueError("invalid position price extrema")
+            if position.grade not in {"A", "B", "C", "IGNORE"}:
+                raise ValueError("invalid position grade")
+            if position.entry_mode not in {
+                "DIRECT_BREAKOUT", "BREAK_RETEST", "RANGE_REVERSION",
+                "MEDIUM_TERM_PULLBACK", "SECOND_ENTRY_TREND",
+            }:
+                raise ValueError("invalid position entry mode")
         except (KeyError, TypeError, ValueError, OverflowError) as exc:
             raise ValueError(f"invalid snapshot position at index {index}: {exc}") from exc
         positions[position.symbol] = position
@@ -1578,7 +1657,7 @@ def _risk_state_snapshot(
         "realized_pnl_today": round(risk.realized_pnl_today, 8),
         "consecutive_losses": risk.consecutive_losses,
         "entries_today": risk.entries_today,
-        "applied_operator_command_ids": sorted(applied_operator_command_ids or set())[-1000:],
+        "applied_operator_command_ids": sorted(applied_operator_command_ids or set()),
         "cooldown_until_by_symbol": dict(sorted((cooldown_until_by_symbol or {}).items())),
         "position_realized_pnl": dict(sorted(risk.position_realized_pnl.items())),
         "symbol_stopouts": [

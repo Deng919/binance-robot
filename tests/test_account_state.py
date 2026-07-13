@@ -106,6 +106,22 @@ class AccountStateTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 load_account_snapshot(path)
 
+    def test_load_account_snapshot_rejects_negative_cash(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "account-state.json"
+            path.write_text(json.dumps({"version": 2, "cash": -0.01, "positions": []}), encoding="utf-8")
+
+            with self.assertRaises(ValueError):
+                load_account_snapshot(path)
+
+    def test_load_account_snapshot_rejects_unknown_version(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "account-state.json"
+            path.write_text(json.dumps({"version": 99, "cash": 40.0, "positions": []}), encoding="utf-8")
+
+            with self.assertRaises(ValueError):
+                load_account_snapshot(path)
+
     def test_load_legacy_snapshot_defaults_missing_entry_reference_basis_to_zero(self):
         legacy = {
             "version": 2,

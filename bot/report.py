@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+from typing import Any
+
 from bot.models import ClosedTrade
 
 
-def build_report(trades: list[ClosedTrade]) -> dict[str, float | int | dict[str, float]]:
+def build_report(trades: list[ClosedTrade]) -> dict[str, Any]:
     total = sum(trade.net_pnl for trade in trades)
     outcomes = _completed_position_outcomes(trades)
     wins = [pnl for pnl in outcomes if pnl > 0]
@@ -40,7 +42,7 @@ def build_report(trades: list[ClosedTrade]) -> dict[str, float | int | dict[str,
         "total_cost": round(total_cost, 8),
         "cost_drag_pct": round(total_cost / abs(total_gross), 8) if total_gross else 0.0,
         "win_rate": len(wins) / len(outcomes) if outcomes else 0.0,
-        "profit_factor": gross_win / gross_loss if gross_loss else (float("inf") if gross_win else 0.0),
+        "profit_factor": gross_win / gross_loss if gross_loss else ("Infinity" if gross_win else 0.0),
         "average_win": round(average_win, 8),
         "average_loss": round(average_loss, 8),
         "payoff_ratio": round(payoff_ratio, 8),

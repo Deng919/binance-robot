@@ -7,6 +7,20 @@ from bot.replay_capture import build_replay_payload
 
 
 class ReplayCaptureTests(unittest.TestCase):
+    def test_hard_trend_profile_captures_4h_history(self):
+        cfg = replace(BotConfig.default(), direct_breakout_trend_filter_mode="hard")
+
+        payload = build_replay_payload(
+            cfg,
+            ReplayCaptureFakeClient(),
+            symbols=["DOGEUSDT"],
+            interval="5m",
+            limit=3,
+            include_metrics=False,
+        )
+
+        self.assertIn("DOGEUSDT", payload["trend_candles"])
+
     def test_build_replay_payload_includes_time_aligned_metrics_history(self):
         cfg = replace(BotConfig.default(), candidate_limit=2, symbols_exclude=[])
         client = ReplayCaptureFakeClient()

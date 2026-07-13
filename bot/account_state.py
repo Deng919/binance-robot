@@ -132,10 +132,18 @@ def load_account_snapshot(path: str | Path) -> dict[str, Any]:
 def _validate_account_snapshot(snapshot: Any) -> None:
     if not isinstance(snapshot, dict):
         raise ValueError("account snapshot must be an object")
+    version = snapshot.get("version", 2)
+    if not isinstance(version, int) or isinstance(version, bool) or version != 2:
+        raise ValueError(f"unsupported account snapshot version: {version!r}")
     if "cash" in snapshot:
         cash = snapshot.get("cash")
-        if not isinstance(cash, (int, float)) or isinstance(cash, bool) or not math.isfinite(float(cash)):
-            raise ValueError("account snapshot cash must be a finite number")
+        if (
+            not isinstance(cash, (int, float))
+            or isinstance(cash, bool)
+            or not math.isfinite(float(cash))
+            or float(cash) < 0
+        ):
+            raise ValueError("account snapshot cash must be a finite non-negative number")
     positions = snapshot.get("positions")
     if not isinstance(positions, list) or any(not isinstance(row, dict) for row in positions):
         raise ValueError("account snapshot positions must be a list of objects")

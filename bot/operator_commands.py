@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 import threading
 import time
 import uuid
@@ -32,7 +33,7 @@ def enqueue_close_position(
     if not normalized_symbol:
         raise ValueError("symbol is required")
     price = None if mark_price is None else float(mark_price)
-    if price is not None and price <= 0:
+    if price is not None and (not math.isfinite(price) or price <= 0):
         raise ValueError("mark_price must be positive")
     command: dict[str, Any] = {
         "id": uuid.uuid4().hex,
@@ -84,7 +85,7 @@ def _validated_command(row: Any, line_number: int) -> dict[str, Any]:
     validated["symbol"] = symbol
     if row.get("mark_price") is not None:
         mark_price = float(row["mark_price"])
-        if mark_price <= 0:
+        if not math.isfinite(mark_price) or mark_price <= 0:
             raise ValueError(f"invalid operator command mark price at line {line_number}")
         validated["mark_price"] = mark_price
     return validated

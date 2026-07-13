@@ -1,5 +1,4 @@
 import json
-import math
 import tempfile
 import unittest
 from pathlib import Path
@@ -60,7 +59,8 @@ class BacktestTests(unittest.TestCase):
 
         report = build_report([trade])
 
-        self.assertTrue(math.isinf(report["profit_factor"]))
+        self.assertEqual(report["profit_factor"], "Infinity")
+        json.dumps(report, allow_nan=False)
 
     def test_walk_forward_selects_on_train_and_reports_out_of_sample(self):
         with tempfile.TemporaryDirectory() as tmp:

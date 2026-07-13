@@ -45,7 +45,7 @@ def run_parameter_scan_file(
     rows.sort(
         key=lambda row: (
             row["report"].get("total_net_pnl", 0.0),
-            row["report"].get("profit_factor", 0.0),
+            _profit_factor_value(row["report"]),
             row["report"].get("trade_count", 0),
         ),
         reverse=True,
@@ -261,11 +261,18 @@ def _walk_forward_verdict(
         return "INSUFFICIENT_SAMPLE"
     if (
         aggregate.get("total_net_pnl", 0.0) > 0
-        and aggregate.get("profit_factor", 0.0) >= 1.0
+        and _profit_factor_value(aggregate) >= 1.0
         and positive_windows >= negative_windows
     ):
         return "PASS"
     return "FAIL"
+
+
+def _profit_factor_value(report: dict[str, Any]) -> float:
+    try:
+        return float(report.get("profit_factor", 0.0))
+    except (TypeError, ValueError):
+        return 0.0
 
 
 def parse_int_list(text: str) -> list[int]:

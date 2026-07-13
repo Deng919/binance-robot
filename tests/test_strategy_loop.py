@@ -24,6 +24,7 @@ from bot.runner import (
     _live_exit,
     _positions_from_snapshot,
     _restore_loop_account_state,
+    _risk_state_snapshot,
     _apply_operator_commands,
     _update_open_positions,
     run_paper_strategy_loop,
@@ -174,6 +175,55 @@ class StrategyLoopTests(unittest.TestCase):
 
         self.assertFalse(any(row["type"] == "open_position" for row in rows))
 
+    def test_hard_trend_filter_replay_requires_and_uses_completed_4h_history(self):
+        cfg = replace(
+            BotConfig.default(),
+            direct_breakout_trend_filter_mode="hard",
+            min_entry_score=45,
+            a_grade_score=65,
+            b_grade_score=45,
+            min_stop_cost_ratio=0.0,
+        )
+        base_time = 48 * 4 * 60 * 60_000
+        candles = _breakout_replay_candles()
+        for row in candles:
+            row[0] = base_time + int(row[0]) * 5 * 60_000
+        replay_data = {
+            "market_regime": "STRONG",
+            "tickers": [{
+                "symbol": "DOGEUSDT", "last_price": 111.0,
+                "quote_volume_24h": 80_000_000, "price_change_pct_24h": 0.18,
+            }],
+            "filters": {"DOGEUSDT": {"min_qty": 1, "step_size": 1, "min_notional": 5}},
+            "candles": {"DOGEUSDT": candles},
+            "metrics": {"DOGEUSDT": {
+                "oi_change": 0.03, "taker_buy_sell_ratio": 1.8, "funding_rate": 0.0,
+                "long_short_ratio": 1.2, "is_basket_leader": True,
+            }},
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "hard-trend.json"
+            journal = JsonlJournal(Path(tmp) / "missing-events.jsonl")
+            path.write_text(json.dumps(replay_data), encoding="utf-8")
+            run_replay_strategy_file(cfg, path, journal)
+            missing_rows = list(journal.read_events())
+
+            replay_data["trend_candles"] = {"DOGEUSDT": [
+                [index * 4 * 60 * 60_000, 100 + index, 102 + index, 98 + index, 100 + index, 1000]
+                for index in range(48)
+            ]}
+            path.write_text(json.dumps(replay_data), encoding="utf-8")
+            accepted_journal = JsonlJournal(Path(tmp) / "accepted-events.jsonl")
+            run_replay_strategy_file(cfg, path, accepted_journal)
+            accepted_rows = list(accepted_journal.read_events())
+
+        self.assertFalse(any(row["type"] == "open_position" for row in missing_rows))
+        self.assertTrue(any(
+            row["type"] == "signal_reject" and row["data"]["reason"] == "direct_breakout_trend_missing"
+            for row in missing_rows
+        ))
+        self.assertTrue(any(row["type"] == "open_position" for row in accepted_rows))
+
     def test_ambiguous_candle_stops_before_partial_target_for_long_and_short(self):
         cfg = replace(
             BotConfig.default(),
@@ -309,6 +359,19 @@ class StrategyLoopTests(unittest.TestCase):
     def test_positions_from_snapshot_rejects_malformed_position(self):
         with self.assertRaises(ValueError):
             _positions_from_snapshot([{"symbol": "BUSUSDT", "quantity": "bad"}])
+
+        with self.assertRaises(ValueError):
+            _positions_from_snapshot([{
+                "symbol": "BUSUSDT", "direction": "LONG", "quantity": float("nan"),
+                "entry_price": 1.0, "stop_price": 0.9, "opened_at": 1,
+            }])
+
+    def test_risk_snapshot_keeps_all_operator_command_ids(self):
+        command_ids = {f"command-{index:04d}" for index in range(1005)}
+
+        snapshot = _risk_state_snapshot(RiskManager(BotConfig.default()), {}, command_ids)
+
+        self.assertEqual(set(snapshot["applied_operator_command_ids"]), command_ids)
 
     def test_restore_account_state_preserves_zero_cash(self):
         cfg = BotConfig.default()
