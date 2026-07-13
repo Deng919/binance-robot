@@ -4,6 +4,7 @@ import unittest
 from pathlib import Path
 
 from bot.experiments import (
+    ExperimentStrategy,
     build_experiment_report,
     default_experiment_strategies,
     experiment_paths,
@@ -22,15 +23,18 @@ class ExperimentTests(unittest.TestCase):
             names,
             [
                 "trend_breakout",
-                "break_retest",
                 "range_reversion",
-                "conservative_momentum",
                 "medium_term_trend",
             ],
         )
-        self.assertEqual(len({row.config_path for row in rows}), 5)
+        self.assertEqual(len({row.config_path for row in rows}), 3)
         self.assertEqual(rows[-1].direction, "LONG")
         self.assertTrue(all(row.direction == "AUTO" for row in rows[:-1]))
+
+        with self.assertRaisesRegex(ValueError, "unknown experiment strategy"):
+            select_experiment_strategies("break_retest")
+        with self.assertRaisesRegex(ValueError, "unknown experiment strategy"):
+            select_experiment_strategies("conservative_momentum")
 
     def test_select_experiment_strategies_rejects_unknown_name(self):
         with self.assertRaisesRegex(ValueError, "unknown experiment strategy"):
@@ -53,7 +57,13 @@ class ExperimentTests(unittest.TestCase):
             account_state.parent.mkdir(parents=True, exist_ok=True)
             account_state.write_text(json.dumps({"equity": 20.3, "positions": []}), encoding="utf-8")
 
-            report = build_experiment_report(root)
+            report = build_experiment_report(
+                root,
+                strategies=[
+                    ExperimentStrategy("trend_breakout", "趋势突破", "config.experiment-trend-breakout.yaml"),
+                    ExperimentStrategy("break_retest", "突破回踩", "config.experiment-break-retest.yaml"),
+                ],
+            )
 
         rows = report["strategies"]
         self.assertEqual(report["best"]["name"], "trend_breakout")

@@ -30,19 +30,9 @@ _DEFAULT_STRATEGIES = (
         config_path="config.experiment-trend-breakout.yaml",
     ),
     ExperimentStrategy(
-        name="break_retest",
-        label="突破回踩",
-        config_path="config.experiment-break-retest.yaml",
-    ),
-    ExperimentStrategy(
         name="range_reversion",
         label="区间反转",
         config_path="config.experiment-range-reversion.yaml",
-    ),
-    ExperimentStrategy(
-        name="conservative_momentum",
-        label="保守动量",
-        config_path="config.experiment-conservative-momentum.yaml",
     ),
     ExperimentStrategy(
         name="medium_term_trend",
