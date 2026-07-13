@@ -87,7 +87,16 @@ def _apply_journal_event(summary: dict[str, Any], event: dict[str, Any]) -> None
             pass
         symbol = data.get("symbol")
         if symbol:
-            summary["position_updates"][str(symbol)] = None
+            symbol_key = str(symbol)
+            if bool(data.get("position_closed", True)):
+                summary["position_updates"][symbol_key] = None
+            else:
+                current = summary["position_updates"].get(symbol_key)
+                if isinstance(current, dict):
+                    remaining = max(0.0, float(current.get("quantity", 0.0)) - float(data.get("quantity", 0.0)))
+                    current = dict(current)
+                    current["quantity"] = remaining
+                    summary["position_updates"][symbol_key] = current
     elif event_type == "open_position":
         symbol = data.get("symbol")
         if symbol:

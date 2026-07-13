@@ -83,6 +83,7 @@ class AccountStateTests(unittest.TestCase):
         self.assertAlmostEqual(loaded["positions"][0]["highest_price"], 0.061)
         self.assertAlmostEqual(loaded["positions"][0]["lowest_price"], 0.037)
         self.assertAlmostEqual(loaded["equity"], snapshot["equity"])
+        self.assertEqual(loaded["realized_pnl_today"], loaded["realized_pnl"])
         self.assertEqual(loaded["risk_state"], risk_state)
 
     def test_save_account_snapshot_uses_atomic_replace(self):

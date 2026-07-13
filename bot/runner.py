@@ -134,7 +134,13 @@ def run_replay_strategy_file(
             ):
                 journal.write_event("risk_reject", {"symbol": candidate.symbol, "reason": "risk_circuit_or_position_limit"})
                 continue
-            quantity = risk.size_position(risk_equity, signal, symbol_filter, open_positions=list(broker.positions.values()))
+            quantity = risk.size_position(
+                risk_equity,
+                signal,
+                symbol_filter,
+                open_positions=list(broker.positions.values()),
+                mark_prices=_latest_mark_prices(visible_candles_by_symbol),
+            )
             if quantity <= 0:
                 journal.write_event("risk_reject", {"symbol": candidate.symbol, "reason": "position_size_zero"})
                 continue
@@ -183,7 +189,7 @@ def run_replay_strategy_file(
             continue
         latest = candles[-1]
         trade = broker.close_position(symbol, price=latest.close, reason="MANUAL", timestamp=latest.open_time)
-        risk.mark_realized_pnl(trade.net_pnl)
+        _mark_trade_result(risk, trade)
         journal.write_event("closed_trade", asdict(trade))
         closed_count += 1
 
@@ -230,6 +236,7 @@ def run_paper_strategy_loop(
         risk,
         stopout_count_by_symbol_day,
         applied_operator_command_ids,
+        cooldown_until_by_symbol,
     )
     commands_path = operator_commands_path(account_state_path) if account_state_path is not None else None
     summary = {"candidates": 0, "signals": 0, "opened": 0, "closed": 0, "loop_errors": 0}
@@ -248,6 +255,7 @@ def run_paper_strategy_loop(
                 cfg, broker, risk, candles_by_symbol={}, account_state_path=account_state_path,
                 stopout_counts=stopout_count_by_symbol_day,
                 applied_operator_command_ids=applied_operator_command_ids,
+                cooldown_until_by_symbol=cooldown_until_by_symbol,
             )
             if iteration_index < iterations - 1:
                 sleep(float(cfg.scan_interval_seconds))
@@ -284,6 +292,7 @@ def run_paper_strategy_loop(
         _save_loop_account_state(
             cfg, broker, risk, candles_by_symbol, account_state_path, stopout_count_by_symbol_day,
             applied_operator_command_ids,
+            cooldown_until_by_symbol,
         )
 
         signal_candles_by_symbol = _closed_signal_candles_by_symbol(candles_by_symbol)
@@ -380,7 +389,13 @@ def run_paper_strategy_loop(
             ):
                 journal.write_event("risk_reject", {"symbol": candidate.symbol, "reason": "risk_circuit_or_position_limit"})
                 continue
-            quantity = risk.size_position(risk_equity, signal, symbol_filter, open_positions=list(broker.positions.values()))
+            quantity = risk.size_position(
+                risk_equity,
+                signal,
+                symbol_filter,
+                open_positions=list(broker.positions.values()),
+                mark_prices=_latest_mark_prices(candles_by_symbol),
+            )
             if quantity <= 0:
                 journal.write_event("risk_reject", {"symbol": candidate.symbol, "reason": "position_size_zero"})
                 continue
@@ -419,11 +434,13 @@ def run_paper_strategy_loop(
             _save_loop_account_state(
                 cfg, broker, risk, candles_by_symbol, account_state_path, stopout_count_by_symbol_day,
                 applied_operator_command_ids,
+                cooldown_until_by_symbol,
             )
 
         _save_loop_account_state(
             cfg, broker, risk, candles_by_symbol, account_state_path, stopout_count_by_symbol_day,
             applied_operator_command_ids,
+            cooldown_until_by_symbol,
         )
         if iteration_index < iterations - 1:
             sleep(float(cfg.scan_interval_seconds))
@@ -1086,7 +1103,7 @@ def _update_open_positions(
                 timestamp=latest.open_time,
                 order_book=_safe_order_book(client, symbol),
             )
-            risk.mark_realized_pnl(trade.net_pnl)
+            _mark_trade_result(risk, trade)
             journal.write_event("closed_trade", asdict(trade))
             closed += 1
             closed_symbols.add(symbol)
@@ -1109,7 +1126,7 @@ def _update_open_positions(
             timestamp=latest.open_time,
             order_book=_safe_order_book(client, symbol),
         )
-        risk.mark_realized_pnl(trade.net_pnl)
+        _mark_trade_result(risk, trade)
         journal.write_event("closed_trade", asdict(trade))
         closed += 1
         closed_symbols.add(symbol)
@@ -1176,7 +1193,7 @@ def _apply_profit_management(
         timestamp=latest.open_time,
         quantity=close_quantity,
     )
-    risk.mark_realized_pnl(trade.net_pnl)
+    _mark_trade_result(risk, trade)
     remaining = broker.positions.get(symbol)
     if remaining is not None:
         remaining.partial_take_profit_done = True
@@ -1187,6 +1204,14 @@ def _apply_profit_management(
 def _position_entry_basis(position: Position) -> float:
     reference_entry = float(position.reference_entry_price or 0.0)
     return reference_entry if reference_entry > 0 else position.entry_price
+
+
+def _mark_trade_result(risk: RiskManager, trade: Any) -> None:
+    risk.mark_realized_pnl(
+        trade.net_pnl,
+        position_key=f"{trade.symbol}:{trade.opened_at}",
+        position_closed=bool(getattr(trade, "position_closed", True)),
+    )
 
 
 def _cost_adjusted_breakeven_price(
@@ -1251,6 +1276,7 @@ def _restore_loop_account_state(
     risk: RiskManager,
     stopout_counts: dict[tuple[str, int], int],
     applied_operator_command_ids: set[str] | None = None,
+    cooldown_until_by_symbol: dict[str, int] | None = None,
 ) -> None:
     if account_state_path is None:
         return
@@ -1270,6 +1296,21 @@ def _restore_loop_account_state(
         if not isinstance(stored_ids, list) or any(not isinstance(value, str) for value in stored_ids):
             raise ValueError("risk_state applied_operator_command_ids must be a list of strings")
         applied_operator_command_ids.update(stored_ids)
+    stored_cooldowns = risk_state.get("cooldown_until_by_symbol", {})
+    if not isinstance(stored_cooldowns, dict) or any(
+        not isinstance(symbol, str) or not isinstance(value, int) or isinstance(value, bool)
+        for symbol, value in stored_cooldowns.items()
+    ):
+        raise ValueError("risk_state cooldown_until_by_symbol must map symbols to timestamps")
+    if cooldown_until_by_symbol is not None:
+        cooldown_until_by_symbol.update({str(symbol): int(value) for symbol, value in stored_cooldowns.items()})
+    stored_position_pnl = risk_state.get("position_realized_pnl", {})
+    if not isinstance(stored_position_pnl, dict) or any(
+        not isinstance(key, str) or not isinstance(value, (int, float)) or isinstance(value, bool)
+        for key, value in stored_position_pnl.items()
+    ):
+        raise ValueError("risk_state position_realized_pnl must map position keys to numbers")
+    risk.position_realized_pnl = {str(key): float(value) for key, value in stored_position_pnl.items()}
     current_day = _current_day_bucket()
     if int(risk_state.get("day_bucket", -1)) != current_day:
         return
@@ -1333,7 +1374,7 @@ def _apply_operator_commands(
             continue
         closed_at = max(int(time.time() * 1000), int(command["requested_at"]))
         trade = broker.close_position(symbol, exit_price, "MANUAL", closed_at)
-        risk.mark_realized_pnl(trade.net_pnl)
+        _mark_trade_result(risk, trade)
         journal.write_event("closed_trade", asdict(trade))
         journal.write_event(
             "operator_command_applied",
@@ -1441,6 +1482,7 @@ def _save_loop_account_state(
     account_state_path: str | Path | None,
     stopout_counts: dict[tuple[str, int], int] | None = None,
     applied_operator_command_ids: set[str] | None = None,
+    cooldown_until_by_symbol: dict[str, int] | None = None,
 ) -> None:
     if account_state_path is None:
         return
@@ -1459,6 +1501,7 @@ def _save_loop_account_state(
             risk,
             stopout_counts or {},
             applied_operator_command_ids or set(),
+            cooldown_until_by_symbol or {},
         ),
     )
     save_account_snapshot(account_state_path, snapshot)
@@ -1468,6 +1511,7 @@ def _risk_state_snapshot(
     risk: RiskManager,
     stopout_counts: dict[tuple[str, int], int],
     applied_operator_command_ids: set[str] | None = None,
+    cooldown_until_by_symbol: dict[str, int] | None = None,
 ) -> dict[str, Any]:
     day_bucket = risk.day_bucket if risk.day_bucket is not None else _current_day_bucket()
     return {
@@ -1477,6 +1521,8 @@ def _risk_state_snapshot(
         "consecutive_losses": risk.consecutive_losses,
         "entries_today": risk.entries_today,
         "applied_operator_command_ids": sorted(applied_operator_command_ids or set())[-1000:],
+        "cooldown_until_by_symbol": dict(sorted((cooldown_until_by_symbol or {}).items())),
+        "position_realized_pnl": dict(sorted(risk.position_realized_pnl.items())),
         "symbol_stopouts": [
             {"symbol": symbol, "day_bucket": day_bucket, "count": count}
             for (symbol, day_bucket), count in sorted(stopout_counts.items())

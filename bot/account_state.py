@@ -32,6 +32,7 @@ def build_account_snapshot(
         "updated_at": int(time.time()),
         "cash": round(cash, 8),
         "realized_pnl": round(realized_pnl, 8),
+        "realized_pnl_today": round(realized_pnl, 8),
         "unrealized_pnl": round(unrealized, 8),
         "equity": round(equity, 8),
         "used_margin": round(used_margin, 8),
@@ -121,6 +122,7 @@ def load_account_snapshot(path: str | Path) -> dict[str, Any]:
         return empty_account_snapshot()
     snapshot = json.loads(state_path.read_text(encoding="utf-8"))
     _validate_account_snapshot(snapshot)
+    snapshot.setdefault("realized_pnl_today", float(snapshot.get("realized_pnl", 0.0)))
     for position in snapshot.get("positions", []):
         if isinstance(position, dict):
             position.setdefault("entry_reference_basis_cost", 0.0)
@@ -148,6 +150,7 @@ def empty_account_snapshot() -> dict[str, Any]:
         "updated_at": 0,
         "cash": 0.0,
         "realized_pnl": 0.0,
+        "realized_pnl_today": 0.0,
         "unrealized_pnl": 0.0,
         "equity": 0.0,
         "used_margin": 0.0,

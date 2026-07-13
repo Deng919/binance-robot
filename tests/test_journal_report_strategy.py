@@ -181,6 +181,23 @@ class JournalReportStrategyTests(unittest.TestCase):
         self.assertEqual(report["expectancy"], 2.5)
         self.assertEqual(report["max_drawdown"], 4.0)
 
+    def test_report_counts_partial_and_final_exit_as_one_position(self):
+        partial = ClosedTrade(
+            "DOGEUSDT", "LONG", 1.0, 1.1, 5, 0.5, 0.0, 0.5,
+            "TAKE_PROFIT", "A", "DIRECT_BREAKOUT", opened_at=10, closed_at=11,
+            position_closed=False,
+        )
+        final = ClosedTrade(
+            "DOGEUSDT", "LONG", 1.0, 0.9, 5, -0.5, 0.0, -0.5,
+            "STOP", "A", "DIRECT_BREAKOUT", opened_at=10, closed_at=12,
+            position_closed=True,
+        )
+
+        report = build_report([partial, final])
+
+        self.assertEqual(report["trade_count"], 1)
+        self.assertEqual(report["exit_fill_count"], 2)
+
     def test_strategy_rejects_c_grade_and_accepts_a_grade(self):
         cfg = BotConfig.default()
         a_signal = TradeSignal("DOGEUSDT", "LONG", ScoreBreakdown(85, "A"), "DIRECT_BREAKOUT", 1.0, 0.9)

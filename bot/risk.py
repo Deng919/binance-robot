@@ -12,6 +12,7 @@ class RiskManager:
         self.consecutive_losses = 0
         self.entries_today = 0
         self.day_bucket: int | None = None
+        self.position_realized_pnl: dict[str, float] = {}
 
     def ensure_day(self, day_bucket: int | None, equity: float) -> None:
         if day_bucket is None:
@@ -45,7 +46,7 @@ class RiskManager:
             same_direction = sum(1 for position in open_positions if position.direction == direction)
             if same_direction >= max_same_direction:
                 return False
-        if self.realized_pnl_today <= -self.start_of_day_equity * self.cfg.daily_max_loss_pct:
+        if equity <= self.start_of_day_equity * (1.0 - self.cfg.daily_max_loss_pct):
             return False
         if self.consecutive_losses >= 3:
             return False
@@ -57,6 +58,7 @@ class RiskManager:
         signal: TradeSignal,
         symbol_filter: SymbolFilter,
         open_positions: list[Position] | None = None,
+        mark_prices: dict[str, float] | None = None,
     ) -> float:
         risk_pct = self.cfg.a_grade_risk_pct if signal.score.grade == "A" else self.cfg.b_grade_risk_pct
         if equity <= 0 or signal.entry_price <= 0 or self.cfg.max_leverage <= 0 or risk_pct <= 0:
@@ -89,7 +91,11 @@ class RiskManager:
             return 0.0
         raw_quantity = risk_budget / risk_per_unit
         positions = list(open_positions or [])
-        open_notional = sum(max(0.0, position.entry_price * position.quantity) for position in positions)
+        marks = mark_prices or {}
+        open_notional = sum(
+            max(0.0, float(marks.get(position.symbol, position.entry_price)) * position.quantity)
+            for position in positions
+        )
         remaining_notional = max(0.0, equity * self.cfg.max_leverage - open_notional)
         max_notional_quantity = remaining_notional / signal.entry_price
         quantity = min(raw_quantity, max_notional_quantity)
@@ -130,9 +136,22 @@ class RiskManager:
     def mark_position_opened(self) -> None:
         self.entries_today += 1
 
-    def mark_realized_pnl(self, pnl: float) -> None:
+    def mark_realized_pnl(
+        self,
+        pnl: float,
+        position_key: str | None = None,
+        position_closed: bool = True,
+    ) -> None:
         self.realized_pnl_today += pnl
-        if pnl < 0:
+        outcome = pnl
+        if position_key is not None:
+            accumulated = self.position_realized_pnl.get(position_key, 0.0) + pnl
+            if not position_closed:
+                self.position_realized_pnl[position_key] = accumulated
+                return
+            outcome = accumulated
+            self.position_realized_pnl.pop(position_key, None)
+        if outcome < 0:
             self.consecutive_losses += 1
         else:
             self.consecutive_losses = 0

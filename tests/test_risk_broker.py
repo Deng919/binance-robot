@@ -49,6 +49,24 @@ class RiskBrokerTests(unittest.TestCase):
         risk.mark_realized_pnl(-801)
         self.assertFalse(risk.can_open_new_position(equity=9199, open_positions=[]))
 
+    def test_unrealized_daily_drawdown_blocks_entries(self):
+        cfg = replace(BotConfig.default(), daily_max_loss_pct=0.08)
+        risk = RiskManager(cfg)
+        self.assertTrue(risk.can_open_new_position(1000.0, [], day_bucket=10))
+
+        self.assertFalse(risk.can_open_new_position(919.0, [], day_bucket=10))
+
+    def test_profitable_partial_close_does_not_clear_loss_streak(self):
+        risk = RiskManager(BotConfig.default())
+        risk.consecutive_losses = 2
+
+        risk.mark_realized_pnl(1.0, position_key="DOGEUSDT:1", position_closed=False)
+        self.assertEqual(risk.consecutive_losses, 2)
+        risk.mark_realized_pnl(-3.0, position_key="DOGEUSDT:1", position_closed=True)
+
+        self.assertEqual(risk.consecutive_losses, 3)
+        self.assertEqual(risk.position_realized_pnl, {})
+
     def test_daily_loss_state_resets_when_day_bucket_changes(self):
         cfg = BotConfig.default()
         risk = RiskManager(cfg)
@@ -324,6 +342,23 @@ class RiskBrokerTests(unittest.TestCase):
         qty = risk.size_position(equity=1000, signal=signal, symbol_filter=filt, open_positions=[open_position])
 
         self.assertEqual(qty, 9.0)
+
+    def test_size_position_uses_current_marks_for_existing_notional(self):
+        cfg = replace(BotConfig.default(), max_leverage=1.0, a_grade_risk_pct=1.0)
+        risk = RiskManager(cfg)
+        filt = SymbolFilter("SOLUSDT", min_qty=1, step_size=1, min_notional=5)
+        signal = TradeSignal("SOLUSDT", "LONG", ScoreBreakdown(85, "A"), "DIRECT_BREAKOUT", 100.0, 99.0)
+        open_position = Position("BTCUSDT", "LONG", 5.0, 100.0, 95.0, 1, "A", "DIRECT_BREAKOUT", 100.0, 100.0)
+
+        qty = risk.size_position(
+            equity=1000,
+            signal=signal,
+            symbol_filter=filt,
+            open_positions=[open_position],
+            mark_prices={"BTCUSDT": 180.0},
+        )
+
+        self.assertEqual(qty, 1.0)
 
     def test_size_position_respects_portfolio_stop_risk_cap(self):
         cfg = replace(BotConfig.default(), max_portfolio_risk_pct=0.02)

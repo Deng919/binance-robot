@@ -106,6 +106,24 @@ class UiServerTests(unittest.TestCase):
         self.assertEqual(snapshot["diagnostics"]["entry_modes"]["UNKNOWN"], 1)
         self.assertEqual(snapshot["market_state"]["market_regime"], "RANGE")
 
+    def test_journal_snapshot_keeps_remaining_position_after_partial_close(self):
+        rows = [
+            {"type": "open_position", "data": {"symbol": "DOGEUSDT", "quantity": 10.0}},
+            {"type": "closed_trade", "data": {
+                "symbol": "DOGEUSDT", "direction": "LONG", "entry_price": 1.0, "exit_price": 1.1,
+                "quantity": 4.0, "gross_pnl": 0.4, "fees": 0.0, "net_pnl": 0.4,
+                "exit_reason": "TAKE_PROFIT", "grade": "A", "entry_mode": "DIRECT_BREAKOUT",
+                "position_closed": False,
+            }},
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = Path(tmp) / "events.jsonl"
+            journal.write_text("\n".join(json.dumps(row) for row in rows), encoding="utf-8")
+
+            snapshot = build_journal_snapshot(journal)
+
+        self.assertEqual(snapshot["open_positions"][0]["quantity"], 6.0)
+
     def test_journal_snapshot_honors_zero_recent_limit(self):
         rows = [
             {"type": "candidate", "data": {"symbol": "ONEUSDT"}},

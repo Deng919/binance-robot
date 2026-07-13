@@ -542,6 +542,42 @@ class StrategyLoopTests(unittest.TestCase):
         risk_rejects = [row for row in rows if row["type"] == "risk_reject" and row["data"].get("reason") == "risk_circuit_or_position_limit"]
         self.assertTrue(risk_rejects)
 
+    def test_restore_preserves_cooldowns_and_partial_position_pnl(self):
+        cfg = BotConfig.default()
+        day_bucket = int(time.time() * 1000) // 86_400_000
+        with tempfile.TemporaryDirectory() as tmp:
+            account_state = Path(tmp) / "account-state.json"
+            account_state.write_text(
+                json.dumps({
+                    "cash": 20.0,
+                    "positions": [],
+                    "risk_state": {
+                        "day_bucket": day_bucket,
+                        "start_of_day_equity": 20.0,
+                        "realized_pnl_today": 0.5,
+                        "consecutive_losses": 2,
+                        "symbol_stopouts": [],
+                        "cooldown_until_by_symbol": {"DOGEUSDT": 123456},
+                        "position_realized_pnl": {"DOGEUSDT:1": 0.5},
+                    },
+                }),
+                encoding="utf-8",
+            )
+            risk = RiskManager(cfg)
+            cooldowns: dict[str, int] = {}
+
+            _restore_loop_account_state(
+                account_state,
+                PaperBroker(cfg),
+                risk,
+                {},
+                set(),
+                cooldowns,
+            )
+
+        self.assertEqual(cooldowns, {"DOGEUSDT": 123456})
+        self.assertEqual(risk.position_realized_pnl, {"DOGEUSDT:1": 0.5})
+
     def test_paper_strategy_loop_restores_daily_entry_count(self):
         cfg = replace(
             BotConfig.default(),

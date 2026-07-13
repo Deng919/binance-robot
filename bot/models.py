@@ -155,3 +155,4 @@ class ClosedTrade:
     reference_basis_cost: float = 0.0
     opened_at: int = 0
     closed_at: int = 0
+    position_closed: bool = True

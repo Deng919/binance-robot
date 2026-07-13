@@ -166,6 +166,7 @@ class PaperBroker:
         total_cost = fees + reference_basis_cost + slippage_cost + spread_cost + funding_cost
         net = gross - total_cost
         self.cash += net + entry_fee
+        remaining = position.quantity - close_quantity
         trade = ClosedTrade(
             symbol=position.symbol,
             direction=position.direction,
@@ -190,8 +191,8 @@ class PaperBroker:
             strategy_name=_strategy_name_for_entry_mode(position.entry_mode),
             opened_at=position.opened_at,
             closed_at=timestamp,
+            position_closed=remaining <= 1e-12,
         )
-        remaining = position.quantity - close_quantity
         if remaining > 1e-12:
             position.quantity = remaining
             position.entry_fee -= entry_fee
