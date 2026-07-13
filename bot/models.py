@@ -153,3 +153,5 @@ class ClosedTrade:
     reference_exit_price: float = 0.0
     strategy_name: str = "breakout"
     reference_basis_cost: float = 0.0
+    opened_at: int = 0
+    closed_at: int = 0

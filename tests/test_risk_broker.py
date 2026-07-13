@@ -93,6 +93,8 @@ class RiskBrokerTests(unittest.TestCase):
         self.assertGreater(trade.fees, 0)
         self.assertAlmostEqual(broker.cash, cfg.initial_equity_usdt + trade.net_pnl)
         self.assertEqual(len(broker.positions), 0)
+        self.assertEqual(trade.opened_at, 1)
+        self.assertEqual(trade.closed_at, 2)
 
     def test_closed_trade_preserves_entry_mode_strategy_name(self):
         broker = PaperBroker(BotConfig.default())

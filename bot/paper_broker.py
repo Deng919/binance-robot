@@ -188,6 +188,8 @@ class PaperBroker:
             reference_entry_price=reference_entry,
             reference_exit_price=price,
             strategy_name=_strategy_name_for_entry_mode(position.entry_mode),
+            opened_at=position.opened_at,
+            closed_at=timestamp,
         )
         remaining = position.quantity - close_quantity
         if remaining > 1e-12:

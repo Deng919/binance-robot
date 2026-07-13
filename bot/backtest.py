@@ -73,6 +73,7 @@ def run_walk_forward_file(
 
     data = json.loads(Path(path).read_text(encoding="utf-8"))
     total_bars = _replay_bar_count(data)
+    warmup_bars = max(61, int(cfg.market_data_limit))
     windows: list[dict[str, Any]] = []
     out_of_sample_trades: list[ClosedTrade] = []
 
@@ -82,8 +83,10 @@ def run_walk_forward_file(
         train_end = start + train_window
         test_start = train_end
         test_end = test_start + test_window
+        warmup_start = max(0, test_start - warmup_bars)
         train_data = _slice_replay_data(data, train_start, train_end)
-        test_data = _slice_replay_data(data, test_start, test_end)
+        test_data = _slice_replay_data(data, warmup_start, test_end)
+        test_start_times, test_end_times = _window_boundary_times(data, test_start, test_end)
 
         with tempfile.TemporaryDirectory() as tmp:
             train_path = Path(tmp) / "train.json"
@@ -98,6 +101,7 @@ def run_walk_forward_file(
                 test_path,
                 direction=str(best["config"].get("direction", "AUTO")),
             )
+            test_trades = _filter_out_of_sample_trades(test_trades, test_start_times, test_end_times)
 
         out_of_sample_trades.extend(test_trades)
         test_report = build_report(test_trades)
@@ -114,6 +118,7 @@ def run_walk_forward_file(
                 "test": {
                     "start_index": test_start,
                     "end_index": test_end,
+                    "warmup_start_index": warmup_start,
                     "report": test_report,
                 },
             }
@@ -133,6 +138,7 @@ def run_walk_forward_file(
             "total_bars": total_bars,
             "train_window": train_window,
             "test_window": test_window,
+            "warmup_bars": warmup_bars,
             "step": selected_step,
             "window_count": len(windows),
             "min_oos_trades": min_oos_trades,
@@ -163,6 +169,38 @@ def _replay_bar_count(data: dict[str, Any]) -> int:
     return max((len(rows) for rows in candles.values() if isinstance(rows, list)), default=0)
 
 
+def _window_boundary_times(
+    data: dict[str, Any],
+    start: int,
+    end: int,
+) -> tuple[dict[str, int], dict[str, int]]:
+    start_times: dict[str, int] = {}
+    end_times: dict[str, int] = {}
+    candles = data.get("candles") or {}
+    if not isinstance(candles, dict):
+        return start_times, end_times
+    for symbol, rows in candles.items():
+        if not isinstance(rows, list) or start >= len(rows) or end <= start:
+            continue
+        last_index = min(end, len(rows)) - 1
+        start_times[str(symbol)] = _row_open_time(rows[start])
+        end_times[str(symbol)] = _row_open_time(rows[last_index])
+    return start_times, end_times
+
+
+def _filter_out_of_sample_trades(
+    trades: list[ClosedTrade],
+    start_times: dict[str, int],
+    end_times: dict[str, int],
+) -> list[ClosedTrade]:
+    return [
+        trade
+        for trade in trades
+        if trade.symbol in start_times
+        and start_times[trade.symbol] <= trade.opened_at <= end_times[trade.symbol]
+    ]
+
+
 def _slice_replay_data(data: dict[str, Any], start: int, end: int) -> dict[str, Any]:
     sliced = dict(data)
     candles = data.get("candles") or {}
@@ -172,6 +210,10 @@ def _slice_replay_data(data: dict[str, Any], start: int, end: int) -> dict[str, 
         if isinstance(rows, list)
     }
     sliced["metrics_history"] = _slice_metrics_history(data.get("metrics_history"), sliced["candles"])
+    if isinstance(data.get("ticker_history"), dict):
+        sliced["ticker_history"] = _slice_metrics_history(data.get("ticker_history"), sliced["candles"])
+    else:
+        sliced.pop("ticker_history", None)
     return sliced
 
 
