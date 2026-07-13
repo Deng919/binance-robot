@@ -85,6 +85,16 @@ class BotConfig:
     range_reversion_score_bonus: float
     min_range_reversion_boundary_touches: int
     min_range_reversion_width_pct: float
+    enable_second_entry_trend: bool
+    second_entry_ema_period: int
+    second_entry_trend_lookback: int
+    second_entry_min_aligned_closes: int
+    second_entry_pullback_window: int
+    second_entry_max_pullback_atr: float
+    second_entry_min_signal_body_pct: float
+    second_entry_min_signal_close_position: float
+    second_entry_barbwire_overlap_pct: float
+    second_entry_max_stop_atr: float
 
     @classmethod
     def default(cls) -> "BotConfig":
@@ -167,6 +177,16 @@ class BotConfig:
             range_reversion_score_bonus=15.0,
             min_range_reversion_boundary_touches=2,
             min_range_reversion_width_pct=0.006,
+            enable_second_entry_trend=False,
+            second_entry_ema_period=20,
+            second_entry_trend_lookback=8,
+            second_entry_min_aligned_closes=6,
+            second_entry_pullback_window=12,
+            second_entry_max_pullback_atr=1.5,
+            second_entry_min_signal_body_pct=0.5,
+            second_entry_min_signal_close_position=0.65,
+            second_entry_barbwire_overlap_pct=0.6,
+            second_entry_max_stop_atr=2.0,
         )
 
 

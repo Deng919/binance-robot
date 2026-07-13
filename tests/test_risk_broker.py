@@ -69,6 +69,22 @@ class RiskBrokerTests(unittest.TestCase):
         self.assertAlmostEqual(broker.cash, cfg.initial_equity_usdt + trade.net_pnl)
         self.assertEqual(len(broker.positions), 0)
 
+    def test_closed_trade_preserves_entry_mode_strategy_name(self):
+        broker = PaperBroker(BotConfig.default())
+        expected = {
+            "DIRECT_BREAKOUT": "breakout",
+            "BREAK_RETEST": "break_retest",
+            "RANGE_REVERSION": "range_reversion",
+            "MEDIUM_TERM_PULLBACK": "medium_term",
+            "SECOND_ENTRY_TREND": "second_entry_trend",
+        }
+
+        for index, (entry_mode, strategy_name) in enumerate(expected.items(), start=1):
+            symbol = f"TEST{index}USDT"
+            broker.open_position(symbol, "LONG", 1, 100, 95, "A", entry_mode, index)
+            trade = broker.close_position(symbol, 101, "MANUAL", index + 100)
+            self.assertEqual(trade.strategy_name, strategy_name)
+
     def test_paper_broker_records_execution_drag_and_funding_costs(self):
         cfg = BotConfig.default()
         cost_model = CostModel(

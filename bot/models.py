@@ -8,7 +8,7 @@ from typing import Literal
 Side = Literal["BUY", "SELL"]
 Direction = Literal["LONG", "SHORT"]
 SignalGrade = Literal["A", "B", "C", "IGNORE"]
-EntryMode = Literal["DIRECT_BREAKOUT", "BREAK_RETEST", "RANGE_REVERSION", "MEDIUM_TERM_PULLBACK", "NONE"]
+EntryMode = Literal["DIRECT_BREAKOUT", "BREAK_RETEST", "RANGE_REVERSION", "MEDIUM_TERM_PULLBACK", "SECOND_ENTRY_TREND", "NONE"]
 ExitReason = Literal["STOP", "TRAILING", "TIMEOUT", "TAKE_PROFIT", "MANUAL"]
 OrderType = Literal["MARKET", "LIMIT"]
 Liquidity = Literal["MAKER", "TAKER"]

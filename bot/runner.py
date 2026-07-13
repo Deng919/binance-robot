@@ -35,6 +35,7 @@ from bot.paper_broker import PaperBroker
 from bot.risk import RiskManager
 from bot.scanner import build_candidates
 from bot.scoring import score_candidate
+from bot.second_entry import second_entry_structure_stop, second_entry_trend_long, second_entry_trend_short
 from bot.strategy import signal_reject_reason
 
 
@@ -658,12 +659,15 @@ def _build_trade_signal(
     market_regime: str,
 ) -> TradeSignal:
     entry_price = candles[-1].close
-    stop_distance = max(atr(candles, cfg.atr_lookback) * cfg.atr_stop_multiplier, entry_price * 0.005)
-    if direction == "LONG":
-        stop_price = max(entry_price - stop_distance, entry_price * 0.01)
-    else:
-        stop_price = entry_price + stop_distance
     entry_mode = _select_entry_mode(cfg, candles, direction, market_regime)
+    if entry_mode == "SECOND_ENTRY_TREND":
+        stop_price = second_entry_structure_stop(candles, direction)
+    else:
+        stop_distance = max(atr(candles, cfg.atr_lookback) * cfg.atr_stop_multiplier, entry_price * 0.005)
+        if direction == "LONG":
+            stop_price = max(entry_price - stop_distance, entry_price * 0.01)
+        else:
+            stop_price = entry_price + stop_distance
     score = score_candidate(cfg, candidate, direction=direction, market_regime=market_regime)
     if entry_mode == "RANGE_REVERSION":
         score = _boost_range_reversion_score(cfg, score)
@@ -716,6 +720,17 @@ def _select_entry_mode(cfg: BotConfig, candles: list[Candle], direction: Directi
     range_volume_ratio = max(0.0, float(getattr(cfg, "min_range_reversion_volume_ratio", 1.0)))
     range_boundary_touches = max(1, int(getattr(cfg, "min_range_reversion_boundary_touches", 1)))
     range_width_pct = max(0.0, float(getattr(cfg, "min_range_reversion_width_pct", 0.0)))
+    second_entry_kwargs = {
+        "ema_period": max(1, int(getattr(cfg, "second_entry_ema_period", 20))),
+        "trend_lookback": max(4, int(getattr(cfg, "second_entry_trend_lookback", 8))),
+        "min_aligned_closes": max(1, int(getattr(cfg, "second_entry_min_aligned_closes", 6))),
+        "pullback_window": max(1, int(getattr(cfg, "second_entry_pullback_window", 12))),
+        "max_pullback_atr": max(0.0, float(getattr(cfg, "second_entry_max_pullback_atr", 1.5))),
+        "min_signal_body_pct": max(0.0, float(getattr(cfg, "second_entry_min_signal_body_pct", 0.5))),
+        "min_signal_close_position": max(0.0, float(getattr(cfg, "second_entry_min_signal_close_position", 0.65))),
+        "barbwire_overlap_pct": max(0.0, float(getattr(cfg, "second_entry_barbwire_overlap_pct", 0.6))),
+        "max_stop_atr": max(0.0, float(getattr(cfg, "second_entry_max_stop_atr", 2.0))),
+    }
     if direction == "LONG":
         if cfg.entry_mode_direct_breakout and direct_breakout_long(
             candles,
@@ -727,6 +742,8 @@ def _select_entry_mode(cfg: BotConfig, candles: list[Candle], direction: Directi
             return "DIRECT_BREAKOUT"
         if cfg.entry_mode_break_retest and break_retest_long(candles):
             return "BREAK_RETEST"
+        if getattr(cfg, "enable_second_entry_trend", False) and second_entry_trend_long(candles, **second_entry_kwargs):
+            return "SECOND_ENTRY_TREND"
         if (
             getattr(cfg, "enable_range_reversion_entry", False)
             and market_regime == "RANGE"
@@ -751,6 +768,8 @@ def _select_entry_mode(cfg: BotConfig, candles: list[Candle], direction: Directi
             return "DIRECT_BREAKOUT"
         if cfg.entry_mode_break_retest and break_retest_short(candles):
             return "BREAK_RETEST"
+        if getattr(cfg, "enable_second_entry_trend", False) and second_entry_trend_short(candles, **second_entry_kwargs):
+            return "SECOND_ENTRY_TREND"
         if (
             getattr(cfg, "enable_range_reversion_entry", False)
             and market_regime == "RANGE"

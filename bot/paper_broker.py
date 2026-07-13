@@ -5,6 +5,19 @@ from bot.cost_model import CostModel, FeeRates, OrderBook
 from bot.models import ClosedTrade, EntryMode, ExitReason, Position, SignalGrade
 
 
+_STRATEGY_NAMES: dict[str, str] = {
+    "DIRECT_BREAKOUT": "breakout",
+    "BREAK_RETEST": "break_retest",
+    "RANGE_REVERSION": "range_reversion",
+    "MEDIUM_TERM_PULLBACK": "medium_term",
+    "SECOND_ENTRY_TREND": "second_entry_trend",
+}
+
+
+def _strategy_name_for_entry_mode(entry_mode: EntryMode) -> str:
+    return _STRATEGY_NAMES.get(entry_mode, "breakout")
+
+
 class PaperBroker:
     def __init__(self, cfg: BotConfig, cost_model: CostModel | None = None):
         self.cfg = cfg
@@ -170,6 +183,7 @@ class PaperBroker:
             total_cost=total_cost,
             reference_entry_price=reference_entry,
             reference_exit_price=price,
+            strategy_name=_strategy_name_for_entry_mode(position.entry_mode),
         )
         remaining = position.quantity - close_quantity
         if remaining > 1e-12:

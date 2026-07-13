@@ -56,12 +56,18 @@ _ALL_STRATEGIES = (
         config_path="config.paper-medium-term.yaml",
         direction="LONG",
     ),
+    ExperimentStrategy(
+        name="second_entry_trend",
+        label="顺势二次入场",
+        config_path="config.experiment-second-entry-trend.yaml",
+    ),
 )
 
 _DEFAULT_STRATEGY_NAMES = (
     "trend_breakout",
     "range_reversion",
     "medium_term_trend",
+    "second_entry_trend",
 )
 
 

@@ -13,7 +13,14 @@ from bot.cost_model import OrderBook
 from bot.journal import JsonlJournal
 from bot.models import Candidate, Candle, MarketSnapshot, SymbolFilter
 from bot.models import Position
-from bot.runner import _enrich_live_candidates, _live_exit, _update_open_positions, run_paper_strategy_loop, run_replay_strategy_file
+from bot.runner import (
+    _build_trade_signal,
+    _enrich_live_candidates,
+    _live_exit,
+    _update_open_positions,
+    run_paper_strategy_loop,
+    run_replay_strategy_file,
+)
 
 
 def _breakout_replay_candles() -> list[list[float]]:
@@ -26,6 +33,38 @@ def _breakout_replay_candles() -> list[list[float]]:
 
 
 class StrategyLoopTests(unittest.TestCase):
+    def test_build_trade_signal_uses_second_entry_mode_and_structure_stop(self):
+        candles = []
+        for index in range(20):
+            open_price = 90.0 + index * 0.5
+            close_price = open_price + 0.35
+            candles.append(Candle(index, open_price, close_price + 0.2, open_price - 0.2, close_price, 100.0))
+        candles.extend(
+            [
+                Candle(20, 100.0, 101.2, 99.8, 101.0, 120.0),
+                Candle(21, 101.0, 102.2, 100.8, 102.0, 120.0),
+                Candle(22, 102.0, 102.1, 101.2, 101.4, 110.0),
+                Candle(23, 101.4, 102.5, 101.3, 102.3, 120.0),
+                Candle(24, 102.3, 103.2, 102.1, 103.0, 120.0),
+                Candle(25, 103.0, 103.05, 102.35, 102.5, 110.0),
+                Candle(26, 102.5, 102.55, 102.0, 102.1, 110.0),
+                Candle(27, 102.1, 103.2, 102.0, 103.1, 150.0),
+            ]
+        )
+        cfg = replace(
+            BotConfig.default(),
+            entry_mode_direct_breakout=False,
+            entry_mode_break_retest=False,
+            enable_range_reversion_entry=False,
+            enable_second_entry_trend=True,
+        )
+        candidate = Candidate("DOGEUSDT", 103.1, 80_000_000, 0.02, 0.06, 2.0, 0.02)
+
+        signal = _build_trade_signal(cfg, candidate, candles, "LONG", "STRONG")
+
+        self.assertEqual(signal.entry_mode, "SECOND_ENTRY_TREND")
+        self.assertEqual(signal.stop_price, min(candle.low for candle in candles[-4:]))
+
     def test_replay_strategy_opens_and_closes_local_paper_trade(self):
         replay_data = {
             "market_regime": "STRONG",

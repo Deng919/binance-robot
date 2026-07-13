@@ -59,6 +59,16 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(cfg.breakeven_activation_r, 0.0)
         self.assertEqual(cfg.partial_take_profit_r, 0.0)
         self.assertEqual(cfg.partial_take_profit_pct, 0.0)
+        self.assertFalse(cfg.enable_second_entry_trend)
+        self.assertEqual(cfg.second_entry_ema_period, 20)
+        self.assertEqual(cfg.second_entry_trend_lookback, 8)
+        self.assertEqual(cfg.second_entry_min_aligned_closes, 6)
+        self.assertEqual(cfg.second_entry_pullback_window, 12)
+        self.assertEqual(cfg.second_entry_max_pullback_atr, 1.5)
+        self.assertEqual(cfg.second_entry_min_signal_body_pct, 0.5)
+        self.assertEqual(cfg.second_entry_min_signal_close_position, 0.65)
+        self.assertEqual(cfg.second_entry_barbwire_overlap_pct, 0.6)
+        self.assertEqual(cfg.second_entry_max_stop_atr, 2.0)
 
     def test_load_config_overrides_defaults_with_yaml_subset(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -213,6 +223,7 @@ class ConfigTests(unittest.TestCase):
         range_reversion = load_config("config.experiment-range-reversion.yaml")
         conservative = load_config("config.experiment-conservative-momentum.yaml")
         medium = load_config("config.paper-medium-term.yaml")
+        second_entry = load_config("config.experiment-second-entry-trend.yaml")
 
         self.assertTrue(trend.entry_mode_direct_breakout)
         self.assertFalse(trend.entry_mode_break_retest)
@@ -241,7 +252,15 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(medium.partial_take_profit_r, 3.0)
         self.assertEqual(medium.timeout_no_progress_minutes, 1440)
         self.assertEqual(medium.timeout_max_minutes, 10080)
-        for profile in (trend, retest, range_reversion, conservative, medium):
+        self.assertFalse(second_entry.entry_mode_direct_breakout)
+        self.assertFalse(second_entry.entry_mode_break_retest)
+        self.assertFalse(second_entry.enable_range_reversion_entry)
+        self.assertFalse(second_entry.enable_medium_term_entry)
+        self.assertTrue(second_entry.enable_second_entry_trend)
+        self.assertEqual(second_entry.second_entry_ema_period, 20)
+        self.assertEqual(second_entry.second_entry_pullback_window, 12)
+        self.assertEqual(second_entry.second_entry_max_stop_atr, 2.0)
+        for profile in (trend, retest, range_reversion, conservative, medium, second_entry):
             self.assertEqual(profile.initial_equity_usdt, 40.0)
             self.assertEqual(profile.max_concurrent_positions, 3)
         self.assertEqual(retest.candidate_limit, 60)

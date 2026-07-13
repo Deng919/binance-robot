@@ -26,14 +26,17 @@ class ExperimentTests(unittest.TestCase):
                 "trend_breakout",
                 "range_reversion",
                 "medium_term_trend",
+                "second_entry_trend",
             ],
         )
-        self.assertEqual(len({row.config_path for row in rows}), 3)
-        self.assertEqual(rows[-1].direction, "LONG")
-        self.assertTrue(all(row.direction == "AUTO" for row in rows[:-1]))
+        self.assertEqual(len({row.config_path for row in rows}), 4)
+        self.assertEqual(rows[2].direction, "LONG")
+        self.assertEqual(rows[-1].direction, "AUTO")
 
         retired = select_experiment_strategies("break_retest,conservative_momentum")
         self.assertEqual([row.name for row in retired], ["break_retest", "conservative_momentum"])
+        second_entry = select_experiment_strategies("second_entry_trend")
+        self.assertEqual(second_entry[0].config_path, "config.experiment-second-entry-trend.yaml")
 
     def test_select_experiment_strategies_rejects_unknown_name(self):
         with self.assertRaisesRegex(ValueError, "unknown experiment strategy"):
