@@ -17,6 +17,7 @@ from bot.runner import (
     _build_trade_signal,
     _enrich_live_candidates,
     _live_exit,
+    _positions_from_snapshot,
     _update_open_positions,
     run_paper_strategy_loop,
     run_replay_strategy_file,
@@ -33,6 +34,24 @@ def _breakout_replay_candles() -> list[list[float]]:
 
 
 class StrategyLoopTests(unittest.TestCase):
+    def test_positions_from_snapshot_restores_entry_reference_basis_cost(self):
+        positions = _positions_from_snapshot(
+            [
+                {
+                    "symbol": "BUSUSDT",
+                    "direction": "LONG",
+                    "quantity": 24.0,
+                    "entry_price": 0.2589,
+                    "mark_price": 0.2569,
+                    "stop_price": 0.25,
+                    "opened_at": 1,
+                    "entry_reference_basis_cost": 0.0648,
+                }
+            ]
+        )
+
+        self.assertAlmostEqual(positions["BUSUSDT"].entry_reference_basis_cost, 0.0648)
+
     def test_build_trade_signal_uses_second_entry_mode_and_structure_stop(self):
         candles = []
         for index in range(20):

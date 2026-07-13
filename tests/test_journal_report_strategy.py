@@ -86,6 +86,7 @@ class JournalReportStrategyTests(unittest.TestCase):
         self.assertEqual(report["trade_count"], 1)
         self.assertEqual(report["win_rate"], 1.0)
         self.assertEqual(report["total_net_pnl"], 1.9)
+        self.assertEqual(report["reference_basis_cost"], 0.0)
 
     def test_report_breaks_out_realistic_cost_components(self):
         trade = ClosedTrade(
@@ -119,6 +120,50 @@ class JournalReportStrategyTests(unittest.TestCase):
         self.assertEqual(report["total_cost"], 7.56985)
         self.assertAlmostEqual(report["cost_drag_pct"], 0.0756985)
         self.assertEqual(report["by_strategy"]["breakout"], 92.43015)
+
+    def test_report_aggregates_reference_basis_and_preserves_explicit_zero_total(self):
+        trades = [
+            ClosedTrade(
+                "AUSDT", "LONG", 100.0, 101.0, 1.0, 2.0, 1.0, -1.0,
+                "MANUAL", "A", "DIRECT_BREAKOUT",
+                reference_basis_cost=2.0,
+                total_cost=3.0,
+            ),
+            ClosedTrade(
+                "BUSDT", "LONG", 100.0, 101.0, 1.0, 0.0, 1.0, 0.0,
+                "MANUAL", "A", "DIRECT_BREAKOUT",
+                reference_basis_cost=-1.0,
+                total_cost=0.0,
+            ),
+        ]
+
+        report = build_report(trades)
+
+        self.assertEqual(report["reference_basis_cost"], 1.0)
+        self.assertEqual(report["total_cost"], 3.0)
+
+    def test_report_reconstructs_total_cost_when_legacy_trade_omits_it(self):
+        trade = ClosedTrade(
+            "LEGACYUSDT",
+            "LONG",
+            100.0,
+            101.0,
+            1.0,
+            2.0,
+            1.0,
+            -1.0,
+            "MANUAL",
+            "A",
+            "DIRECT_BREAKOUT",
+            slippage_cost=0.2,
+            spread_cost=0.3,
+            funding_cost=0.4,
+            reference_basis_cost=0.5,
+        )
+
+        report = build_report([trade])
+
+        self.assertEqual(report["total_cost"], 2.4)
 
     def test_report_includes_expectancy_payoff_and_drawdown(self):
         trades = [

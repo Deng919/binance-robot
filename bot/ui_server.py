@@ -738,6 +738,7 @@ def _position_from_snapshot(row: dict[str, Any]) -> Position:
         lowest_price=min(float(row["entry_price"]), mark),
         reference_entry_price=float(row.get("reference_entry_price") or row.get("entry_price") or 0),
         entry_fee=float(row.get("entry_fee") or 0.0),
+        entry_reference_basis_cost=float(row.get("entry_reference_basis_cost") or 0.0),
         entry_slippage_cost=float(row.get("entry_slippage_cost") or 0.0),
         entry_spread_cost=float(row.get("entry_spread_cost") or 0.0),
         funding_rate=float(row.get("funding_rate") or 0.0),

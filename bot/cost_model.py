@@ -54,10 +54,11 @@ class FillCost:
     spread_cost: float = 0.0
     slippage_cost: float = 0.0
     depth_sufficient: bool = True
+    reference_basis_cost: float = 0.0
 
     @property
     def execution_cost(self) -> float:
-        return self.spread_cost + self.slippage_cost
+        return self.reference_basis_cost + self.spread_cost + self.slippage_cost
 
 
 class CostModel:
@@ -183,6 +184,11 @@ class CostModel:
             notional += remaining * levels[-1][0]
         price = notional / quantity
         mid = order_book.mid_price
+        reference_basis_cost = (
+            (mid - reference_price) * quantity
+            if side == "BUY"
+            else (reference_price - mid) * quantity
+        )
         spread_cost = abs(top_price - mid) * quantity
         slippage_cost = abs(price - top_price) * quantity
         return FillCost(
@@ -196,6 +202,7 @@ class CostModel:
             notional=notional,
             fee_rate=fee_rates.taker,
             fee=notional * fee_rates.taker,
+            reference_basis_cost=reference_basis_cost,
             spread_cost=spread_cost,
             slippage_cost=slippage_cost,
             depth_sufficient=depth_sufficient,

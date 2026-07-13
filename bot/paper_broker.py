@@ -98,6 +98,7 @@ class PaperBroker:
             lowest_price=fill.price,
             reference_entry_price=price,
             entry_fee=fill.fee,
+            entry_reference_basis_cost=fill.reference_basis_cost,
             entry_slippage_cost=fill.slippage_cost,
             entry_spread_cost=fill.spread_cost,
             funding_rate=funding_rate,
@@ -147,8 +148,10 @@ class PaperBroker:
             gross = (reference_entry - price) * close_quantity
         exit_fee = fill.fee
         entry_fee = position.entry_fee * ratio
+        entry_reference_basis_cost = position.entry_reference_basis_cost * ratio
         entry_slippage_cost = position.entry_slippage_cost * ratio
         entry_spread_cost = position.entry_spread_cost * ratio
+        reference_basis_cost = entry_reference_basis_cost + fill.reference_basis_cost
         slippage_cost = entry_slippage_cost + fill.slippage_cost
         spread_cost = entry_spread_cost + fill.spread_cost
         funding_cost = self.cost_model.estimate_funding_cost(
@@ -160,7 +163,7 @@ class PaperBroker:
             closed_at=timestamp,
         )
         fees = entry_fee + exit_fee
-        total_cost = fees + slippage_cost + spread_cost + funding_cost
+        total_cost = fees + reference_basis_cost + slippage_cost + spread_cost + funding_cost
         net = gross - total_cost
         self.cash += net + entry_fee
         trade = ClosedTrade(
@@ -177,6 +180,7 @@ class PaperBroker:
             entry_mode=position.entry_mode,
             entry_fee=entry_fee,
             exit_fee=exit_fee,
+            reference_basis_cost=reference_basis_cost,
             slippage_cost=slippage_cost,
             spread_cost=spread_cost,
             funding_cost=funding_cost,
@@ -189,6 +193,7 @@ class PaperBroker:
         if remaining > 1e-12:
             position.quantity = remaining
             position.entry_fee -= entry_fee
+            position.entry_reference_basis_cost -= entry_reference_basis_cost
             position.entry_slippage_cost -= entry_slippage_cost
             position.entry_spread_cost -= entry_spread_cost
         else:

@@ -1,3 +1,4 @@
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -49,6 +50,7 @@ class AccountStateTests(unittest.TestCase):
             0.04,
             reference_entry_price=0.0399,
             entry_fee=0.002,
+            entry_reference_basis_cost=0.0015,
             entry_slippage_cost=0.001,
             entry_spread_cost=0.0005,
             funding_rate=0.0001,
@@ -70,11 +72,26 @@ class AccountStateTests(unittest.TestCase):
 
         self.assertEqual(loaded["positions"][0]["symbol"], "BICOUSDT")
         self.assertAlmostEqual(loaded["positions"][0]["entry_fee"], 0.002)
+        self.assertAlmostEqual(loaded["positions"][0]["entry_reference_basis_cost"], 0.0015)
         self.assertAlmostEqual(loaded["positions"][0]["entry_slippage_cost"], 0.001)
         self.assertAlmostEqual(loaded["positions"][0]["entry_spread_cost"], 0.0005)
         self.assertAlmostEqual(loaded["positions"][0]["funding_rate"], 0.0001)
         self.assertAlmostEqual(loaded["equity"], snapshot["equity"])
         self.assertEqual(loaded["risk_state"], risk_state)
+
+    def test_load_legacy_snapshot_defaults_missing_entry_reference_basis_to_zero(self):
+        legacy = {
+            "version": 2,
+            "cash": 20.0,
+            "positions": [{"symbol": "BUSUSDT", "entry_fee": 0.01}],
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "legacy-account-state.json"
+            path.write_text(json.dumps(legacy), encoding="utf-8")
+
+            loaded = load_account_snapshot(path)
+
+        self.assertEqual(loaded["positions"][0]["entry_reference_basis_cost"], 0.0)
 
 
 if __name__ == "__main__":

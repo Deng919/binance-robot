@@ -14,7 +14,13 @@ from bot.journal import JsonlJournal
 from bot.models import ClosedTrade
 from bot.account_state import build_account_snapshot, save_account_snapshot
 from bot.models import Position
-from bot.ui_server import DASHBOARD_HTML, PaperLoopController, build_journal_snapshot, close_persisted_position
+from bot.ui_server import (
+    DASHBOARD_HTML,
+    PaperLoopController,
+    _position_from_snapshot,
+    build_journal_snapshot,
+    close_persisted_position,
+)
 
 
 class FakeProcess:
@@ -30,6 +36,21 @@ class FakeProcess:
 
 
 class UiServerTests(unittest.TestCase):
+    def test_position_from_snapshot_restores_entry_reference_basis_cost(self):
+        position = _position_from_snapshot(
+            {
+                "symbol": "BUSUSDT",
+                "direction": "LONG",
+                "quantity": 24.0,
+                "entry_price": 0.2589,
+                "stop_price": 0.25,
+                "opened_at": 1,
+                "entry_reference_basis_cost": 0.0648,
+            }
+        )
+
+        self.assertAlmostEqual(position.entry_reference_basis_cost, 0.0648)
+
     def test_local_http_server_does_not_reverse_dns_on_bind(self):
         server_cls = getattr(ui_server, "LocalThreadingHTTPServer", None)
         self.assertIsNotNone(server_cls)

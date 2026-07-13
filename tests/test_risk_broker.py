@@ -2,7 +2,7 @@ import unittest
 from dataclasses import replace
 
 from bot.config import BotConfig
-from bot.cost_model import CostModel, FeeRates
+from bot.cost_model import CostModel, FeeRates, OrderBook
 from bot.models import Position, SymbolFilter, TradeSignal, ScoreBreakdown
 from bot.paper_broker import PaperBroker
 from bot.risk import RiskManager
@@ -124,6 +124,57 @@ class RiskBrokerTests(unittest.TestCase):
         self.assertAlmostEqual(trade.total_cost, 7.56985)
         self.assertAlmostEqual(trade.net_pnl, 92.43015)
         self.assertAlmostEqual(broker.cash, cfg.initial_equity_usdt + trade.net_pnl)
+
+    def test_exact_bususdt_long_anomaly_flips_from_legacy_profit_to_fill_loss(self):
+        cfg = BotConfig.default()
+        cost_model = CostModel(
+            FeeRates(maker=0.0, taker=0.0005),
+            fallback_spread_cost_pct=0.0,
+            fallback_slippage_pct=0.0,
+        )
+        broker = PaperBroker(cfg, cost_model=cost_model)
+        risk = RiskManager(cfg)
+        entry_book = OrderBook("BUSUSDT", bids=[(0.2587, 24.0)], asks=[(0.2589, 24.0)])
+        exit_book = OrderBook("BUSUSDT", bids=[(0.2569, 24.0)], asks=[(0.2569, 24.0)])
+
+        broker.open_position(
+            "BUSUSDT", "LONG", 24.0, 0.2561, 0.25, "A", "DIRECT_BREAKOUT", 1,
+            order_book=entry_book,
+        )
+        trade = broker.close_position("BUSUSDT", 0.2565872228, "MANUAL", 2, order_book=exit_book)
+        risk.mark_realized_pnl(trade.net_pnl)
+
+        omitted_basis_net = trade.gross_pnl - (
+            trade.fees + trade.spread_cost + trade.slippage_cost + trade.funding_cost
+        )
+        expected_fill_net = (0.2569 - 0.2589) * 24.0 - trade.fees - trade.funding_cost
+        self.assertAlmostEqual(omitted_basis_net, 0.0031037472)
+        self.assertGreater(omitted_basis_net, 0.0)
+        self.assertAlmostEqual(trade.reference_basis_cost, 0.0572933472)
+        self.assertAlmostEqual(trade.gross_pnl - trade.total_cost, trade.net_pnl)
+        self.assertAlmostEqual(trade.net_pnl, expected_fill_net)
+        self.assertAlmostEqual(trade.net_pnl, -0.0541896)
+        self.assertLess(trade.net_pnl, 0.0)
+        self.assertAlmostEqual(broker.cash, cfg.initial_equity_usdt + trade.net_pnl)
+        self.assertEqual(risk.consecutive_losses, 1)
+
+    def test_bususdt_short_mirrors_reference_basis_and_fill_to_fill_pnl(self):
+        cfg = BotConfig.default()
+        broker = PaperBroker(cfg)
+        entry_book = OrderBook("BUSUSDT", bids=[(105.0, 10.0)], asks=[(107.0, 10.0)])
+        exit_book = OrderBook("BUSUSDT", bids=[(106.0, 10.0)], asks=[(108.0, 10.0)])
+
+        broker.open_position(
+            "BUSUSDT", "SHORT", 10.0, 110.0, 115.0, "A", "DIRECT_BREAKOUT", 1,
+            order_book=entry_book,
+        )
+        trade = broker.close_position("BUSUSDT", 100.0, "MANUAL", 2, order_book=exit_book)
+
+        expected_fill_net = (105.0 - 108.0) * 10.0 - trade.fees - trade.funding_cost
+        self.assertAlmostEqual(trade.reference_basis_cost, 110.0)
+        self.assertAlmostEqual(trade.gross_pnl - trade.total_cost, trade.net_pnl)
+        self.assertAlmostEqual(trade.net_pnl, expected_fill_net)
+        self.assertLess(trade.net_pnl, 0.0)
 
     def test_paper_broker_rejects_duplicate_symbol_position(self):
         cfg = BotConfig.default()
@@ -259,6 +310,27 @@ class RiskBrokerTests(unittest.TestCase):
         self.assertEqual(trade.quantity, 4)
         self.assertIn("DOGEUSDT", broker.positions)
         self.assertEqual(broker.positions["DOGEUSDT"].quantity, 6)
+
+    def test_partial_close_allocates_and_subtracts_entry_reference_basis(self):
+        cost_model = CostModel(FeeRates(maker=0.0, taker=0.0))
+        broker = PaperBroker(BotConfig.default(), cost_model=cost_model)
+        entry_book = OrderBook("BUSUSDT", bids=[(101.0, 10.0)], asks=[(103.0, 10.0)])
+        position = broker.open_position(
+            "BUSUSDT", "LONG", 10.0, 100.0, 95.0, "A", "DIRECT_BREAKOUT", 1,
+            order_book=entry_book,
+        )
+
+        partial = broker.close_position("BUSUSDT", 110.0, "TAKE_PROFIT", 2, quantity=4.0, order_type="LIMIT")
+
+        self.assertAlmostEqual(partial.reference_basis_cost, 8.0)
+        self.assertAlmostEqual(position.entry_reference_basis_cost, 12.0)
+        self.assertAlmostEqual(partial.net_pnl, (110.0 - 103.0) * 4.0)
+
+        final = broker.close_position("BUSUSDT", 110.0, "MANUAL", 3, order_type="LIMIT")
+
+        self.assertAlmostEqual(final.reference_basis_cost, 12.0)
+        self.assertAlmostEqual(partial.reference_basis_cost + final.reference_basis_cost, 20.0)
+        self.assertAlmostEqual(partial.net_pnl + final.net_pnl, (110.0 - 103.0) * 10.0)
 
 
 if __name__ == "__main__":

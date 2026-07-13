@@ -72,6 +72,7 @@ def position_snapshot(cfg: BotConfig, position: Position, mark_price: float) -> 
         "entry_mode": position.entry_mode,
         "reference_entry_price": round(position.reference_entry_price, 12),
         "entry_fee": round(position.entry_fee, 12),
+        "entry_reference_basis_cost": round(position.entry_reference_basis_cost, 12),
         "entry_slippage_cost": round(position.entry_slippage_cost, 12),
         "entry_spread_cost": round(position.entry_spread_cost, 12),
         "funding_rate": round(position.funding_rate, 12),
@@ -94,7 +95,11 @@ def load_account_snapshot(path: str | Path) -> dict[str, Any]:
     state_path = Path(path)
     if not state_path.exists():
         return empty_account_snapshot()
-    return json.loads(state_path.read_text(encoding="utf-8"))
+    snapshot = json.loads(state_path.read_text(encoding="utf-8"))
+    for position in snapshot.get("positions", []):
+        if isinstance(position, dict):
+            position.setdefault("entry_reference_basis_cost", 0.0)
+    return snapshot
 
 
 def empty_account_snapshot() -> dict[str, Any]:

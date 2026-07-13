@@ -116,6 +116,7 @@ class Position:
     initial_stop_price: float = 0.0
     partial_take_profit_done: bool = False
     breakeven_stop_set: bool = False
+    entry_reference_basis_cost: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -147,7 +148,8 @@ class ClosedTrade:
     slippage_cost: float = 0.0
     spread_cost: float = 0.0
     funding_cost: float = 0.0
-    total_cost: float = 0.0
+    total_cost: float | None = None
     reference_entry_price: float = 0.0
     reference_exit_price: float = 0.0
     strategy_name: str = "breakout"
+    reference_basis_cost: float = 0.0

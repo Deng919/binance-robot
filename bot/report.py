@@ -9,19 +9,11 @@ def build_report(trades: list[ClosedTrade]) -> dict[str, float | int | dict[str,
     losses = [trade for trade in trades if trade.net_pnl < 0]
     fees = sum(trade.fees for trade in trades)
     total_gross = sum(trade.gross_pnl for trade in trades)
+    reference_basis_cost = sum(getattr(trade, "reference_basis_cost", 0.0) for trade in trades)
     slippage_cost = sum(getattr(trade, "slippage_cost", 0.0) for trade in trades)
     spread_cost = sum(getattr(trade, "spread_cost", 0.0) for trade in trades)
     funding_cost = sum(getattr(trade, "funding_cost", 0.0) for trade in trades)
-    total_cost = sum(
-        getattr(trade, "total_cost", 0.0)
-        or (
-            trade.fees
-            + getattr(trade, "slippage_cost", 0.0)
-            + getattr(trade, "spread_cost", 0.0)
-            + getattr(trade, "funding_cost", 0.0)
-        )
-        for trade in trades
-    )
+    total_cost = sum(_trade_total_cost(trade) for trade in trades)
     gross_win = sum(trade.net_pnl for trade in wins)
     gross_loss = abs(sum(trade.net_pnl for trade in losses))
     average_win = gross_win / len(wins) if wins else 0.0
@@ -39,6 +31,7 @@ def build_report(trades: list[ClosedTrade]) -> dict[str, float | int | dict[str,
         "total_gross_pnl": round(total_gross, 8),
         "total_net_pnl": round(total, 8),
         "fees": round(fees, 8),
+        "reference_basis_cost": round(reference_basis_cost, 8),
         "slippage_cost": round(slippage_cost, 8),
         "spread_cost": round(spread_cost, 8),
         "funding_cost": round(funding_cost, 8),
@@ -67,3 +60,16 @@ def _max_drawdown(trades: list[ClosedTrade]) -> float:
         peak = max(peak, equity)
         max_drawdown = max(max_drawdown, peak - equity)
     return max_drawdown
+
+
+def _trade_total_cost(trade: ClosedTrade) -> float:
+    explicit = getattr(trade, "total_cost", None)
+    if explicit is not None:
+        return float(explicit)
+    return (
+        trade.fees
+        + getattr(trade, "reference_basis_cost", 0.0)
+        + getattr(trade, "slippage_cost", 0.0)
+        + getattr(trade, "spread_cost", 0.0)
+        + getattr(trade, "funding_cost", 0.0)
+    )
