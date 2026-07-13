@@ -23,16 +23,26 @@ class ExperimentStrategy:
     direction: str = "AUTO"
 
 
-_DEFAULT_STRATEGIES = (
+_ALL_STRATEGIES = (
     ExperimentStrategy(
         name="trend_breakout",
         label="趋势突破",
         config_path="config.experiment-trend-breakout.yaml",
     ),
     ExperimentStrategy(
+        name="break_retest",
+        label="突破回踩",
+        config_path="config.experiment-break-retest.yaml",
+    ),
+    ExperimentStrategy(
         name="range_reversion",
         label="区间反转",
         config_path="config.experiment-range-reversion.yaml",
+    ),
+    ExperimentStrategy(
+        name="conservative_momentum",
+        label="保守动量",
+        config_path="config.experiment-conservative-momentum.yaml",
     ),
     ExperimentStrategy(
         name="medium_term_trend",
@@ -42,16 +52,22 @@ _DEFAULT_STRATEGIES = (
     ),
 )
 
+_DEFAULT_STRATEGY_NAMES = (
+    "trend_breakout",
+    "range_reversion",
+    "medium_term_trend",
+)
+
 
 def default_experiment_strategies() -> list[ExperimentStrategy]:
-    return list(_DEFAULT_STRATEGIES)
+    by_name = {strategy.name: strategy for strategy in _ALL_STRATEGIES}
+    return [by_name[name] for name in _DEFAULT_STRATEGY_NAMES]
 
 
 def select_experiment_strategies(names: str | Sequence[str] | None = None) -> list[ExperimentStrategy]:
-    strategies = default_experiment_strategies()
-    by_name = {strategy.name: strategy for strategy in strategies}
     if names is None or names == "" or names == "all":
-        return strategies
+        return default_experiment_strategies()
+    by_name = {strategy.name: strategy for strategy in _ALL_STRATEGIES}
     requested = [item.strip() for item in names.split(",")] if isinstance(names, str) else [str(item).strip() for item in names]
     selected: list[ExperimentStrategy] = []
     for name in requested:
