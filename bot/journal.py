@@ -29,6 +29,9 @@ class JsonlJournal:
             if existing is None or path.suffix == ".gz":
                 by_timestamp[timestamp] = path
         historical = [by_timestamp[timestamp] for timestamp in sorted(by_timestamp)]
+        direct_gzip = Path(f"{self.path}.gz")
+        if direct_gzip.exists():
+            return historical + [direct_gzip]
         return historical + ([self.path] if self.path.exists() else [])
 
     def read_events(self) -> Iterator[dict[str, Any]]:

@@ -39,6 +39,16 @@ class JournalReportStrategyTests(unittest.TestCase):
 
         self.assertEqual([row["data"]["sequence"] for row in rows], [1, 2, 3])
 
+    def test_journal_reads_direct_gzip_archive_in_place_of_current_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "events.jsonl"
+            with gzip.open(f"{path}.gz", "wt", encoding="utf-8") as handle:
+                handle.write(json.dumps({"type": "candidate", "data": {"sequence": 1}}) + "\n")
+
+            rows = list(JsonlJournal(path).read_events())
+
+        self.assertEqual([1], [event["data"]["sequence"] for event in rows])
+
     def test_journal_does_not_double_count_plain_and_gzip_copy_of_same_segment(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "events.jsonl"
