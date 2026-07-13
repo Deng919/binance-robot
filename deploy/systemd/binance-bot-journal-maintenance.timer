@@ -1,0 +1,12 @@
+[Unit]
+Description=Run Binance bot journal maintenance hourly
+
+[Timer]
+OnBootSec=15min
+OnUnitActiveSec=1h
+Persistent=true
+Unit=binance-bot-journal-maintenance.service
+
+[Install]
+WantedBy=timers.target
+

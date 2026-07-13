@@ -1,3 +1,4 @@
+import gzip
 import json
 import http.server
 import tempfile
@@ -9,6 +10,7 @@ from unittest.mock import patch
 
 import bot.ui_server as ui_server
 from bot.binance_signed import BinanceCredentials
+from bot.journal import JsonlJournal
 from bot.models import ClosedTrade
 from bot.account_state import build_account_snapshot, save_account_snapshot
 from bot.models import Position
@@ -89,6 +91,74 @@ class UiServerTests(unittest.TestCase):
 
         self.assertEqual(snapshot["event_counts"]["candidate"], 2)
         self.assertEqual(snapshot["recent_events"], [])
+
+    def test_journal_snapshot_combines_gzip_segment_and_current_journal(self):
+        trade = ClosedTrade("BICOUSDT", "LONG", 0.04, 0.05, 100, 1.0, 0.01, 0.99, "MANUAL", "A", "DIRECT_BREAKOUT")
+        historical = [
+            {"type": "market_state", "data": {"market_regime": "RANGE"}},
+            {"type": "closed_trade", "data": trade.__dict__},
+        ]
+        current = {"type": "signal", "data": {"symbol": "BICOUSDT", "entry_mode": "DIRECT_BREAKOUT", "score": {"total": 73, "grade": "A"}}}
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = Path(tmp) / "events.jsonl"
+            with gzip.open(journal.with_name("events.jsonl.20260713T010000Z.gz"), "wt", encoding="utf-8") as handle:
+                handle.write("\n".join(json.dumps(row) for row in historical) + "\n")
+            journal.write_text(json.dumps(current) + "\n", encoding="utf-8")
+
+            snapshot = build_journal_snapshot(journal)
+
+        self.assertEqual(snapshot["event_counts"], {"market_state": 1, "closed_trade": 1, "signal": 1})
+        self.assertEqual(snapshot["report"]["trade_count"], 1)
+        self.assertEqual(snapshot["market_state"]["market_regime"], "RANGE")
+        self.assertEqual(snapshot["diagnostics"]["entry_modes"]["DIRECT_BREAKOUT"], 1)
+
+    def test_journal_snapshot_caches_immutable_gzip_segments(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = Path(tmp) / "events.jsonl"
+            segment = journal.with_name("events.jsonl.20260713T010000Z.gz")
+            with gzip.open(segment, "wt", encoding="utf-8") as handle:
+                handle.write(json.dumps({"type": "candidate", "data": {"symbol": "OLD"}}) + "\n")
+            journal.write_text(json.dumps({"type": "candidate", "data": {"symbol": "NOW"}}) + "\n", encoding="utf-8")
+
+            offsets = []
+            original_consume = JsonlJournal.consume_plain_path
+
+            def recording_consume(path, consumer, offset=0):
+                offsets.append(offset)
+                return original_consume(path, consumer, offset)
+
+            with (
+                patch("bot.journal.gzip.open", wraps=gzip.open) as gzip_open,
+                patch.object(JsonlJournal, "consume_plain_path", side_effect=recording_consume),
+            ):
+                first = build_journal_snapshot(journal)
+                with journal.open("a", encoding="utf-8") as handle:
+                    handle.write(json.dumps({"type": "signal", "data": {"symbol": "NEW"}}) + "\n")
+                second = build_journal_snapshot(journal)
+
+        self.assertEqual(1, gzip_open.call_count)
+        self.assertEqual(0, offsets[0])
+        self.assertGreater(offsets[1], 0)
+        self.assertEqual(2, first["event_counts"]["candidate"])
+        self.assertEqual({"candidate": 2, "signal": 1}, second["event_counts"])
+
+    def test_journal_snapshot_tracks_replaced_and_appended_plain_segment(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = Path(tmp) / "events.jsonl"
+            segment = journal.with_name("events.jsonl.20260713T010000Z")
+            segment.touch()
+            self.assertEqual({}, build_journal_snapshot(journal)["event_counts"])
+
+            replacement = segment.with_name("replacement")
+            replacement.write_text(json.dumps({"type": "candidate", "data": {"symbol": "OLD"}}) + "\n", encoding="utf-8")
+            replacement.replace(segment)
+            replaced = build_journal_snapshot(journal)
+            with segment.open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps({"type": "signal", "data": {"symbol": "LATE"}}) + "\n")
+            appended = build_journal_snapshot(journal)
+
+        self.assertEqual({"candidate": 1}, replaced["event_counts"])
+        self.assertEqual({"candidate": 1, "signal": 1}, appended["event_counts"])
 
     def test_controller_starts_aggressive_profile_command(self):
         launched = {}

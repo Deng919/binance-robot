@@ -1,11 +1,11 @@
 from __future__ import annotations
 
-import json
 import time
+import threading
 from collections import Counter
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any, Callable, Iterable, Sequence
+from typing import Any, Callable, Sequence
 
 from bot.account_state import empty_account_snapshot, load_account_snapshot
 from bot.config import load_config
@@ -13,6 +13,12 @@ from bot.journal import JsonlJournal
 from bot.models import ClosedTrade
 from bot.report import build_report
 from bot.runner import run_paper_strategy_loop
+
+
+_EXPERIMENT_SEGMENT_CACHE: dict[str, dict[str, dict[str, Any]]] = {}
+_EXPERIMENT_ACTIVE_CACHE: dict[str, dict[str, Any]] = {}
+_EXPERIMENT_PLAIN_SEGMENT_CACHE: dict[tuple[str, str], dict[str, Any]] = {}
+_EXPERIMENT_SEGMENT_CACHE_LOCK = threading.Lock()
 
 
 @dataclass(frozen=True)
@@ -164,17 +170,55 @@ def build_experiment_report(
 
     for index, strategy in enumerate(selected):
         paths = experiment_paths(root_path, strategy.name)
-        if not paths["journal"].exists() and not paths["account_state"].exists():
+        journal = JsonlJournal(paths["journal"])
+        if not journal.segment_paths() and not paths["account_state"].exists():
             continue
-        events = list(_read_jsonl_events(paths["journal"]))
-        trades = [
-            ClosedTrade(**event["data"])
-            for event in events
-            if event.get("type") == "closed_trade" and isinstance(event.get("data"), dict)
-        ]
+        trades: list[ClosedTrade] = []
+        event_counts: Counter[str] = Counter()
+        market_state: dict[str, Any] = {}
+        with _EXPERIMENT_SEGMENT_CACHE_LOCK:
+            journal_key = str(paths["journal"].resolve())
+            segment_cache = _EXPERIMENT_SEGMENT_CACHE.setdefault(journal_key, {})
+            for segment_path in journal.segment_paths():
+                if segment_path == paths["journal"]:
+                    stat = segment_path.stat()
+                    identity = (stat.st_dev, stat.st_ino)
+                    active = _EXPERIMENT_ACTIVE_CACHE.get(journal_key)
+                    if active is None or active["identity"] != identity or stat.st_size < active["offset"]:
+                        active = {"identity": identity, "offset": 0, "summary": _empty_experiment_summary()}
+                        _EXPERIMENT_ACTIVE_CACHE[journal_key] = active
+                    active["offset"] = journal.consume_plain_path(
+                        segment_path,
+                        lambda event: _apply_experiment_event(active["summary"], event),
+                        active["offset"],
+                    )
+                    summary = active["summary"]
+                else:
+                    logical_name = segment_path.name.removesuffix(".gz")
+                    if segment_path.suffix == ".gz":
+                        summary = segment_cache.get(logical_name)
+                        if summary is None:
+                            summary = _summarize_experiment_events(journal.read_path(segment_path))
+                            segment_cache[logical_name] = summary
+                    else:
+                        plain_key = (journal_key, logical_name)
+                        stat = segment_path.stat()
+                        identity = (stat.st_dev, stat.st_ino)
+                        plain = _EXPERIMENT_PLAIN_SEGMENT_CACHE.get(plain_key)
+                        if plain is None or plain["identity"] != identity or stat.st_size < plain["offset"]:
+                            plain = {"identity": identity, "offset": 0, "summary": _empty_experiment_summary()}
+                            _EXPERIMENT_PLAIN_SEGMENT_CACHE[plain_key] = plain
+                        plain["offset"] = journal.consume_plain_path(
+                            segment_path,
+                            lambda event: _apply_experiment_event(plain["summary"], event),
+                            plain["offset"],
+                        )
+                        summary = plain["summary"]
+                event_counts.update(summary["event_counts"])
+                trades.extend(summary["trades"])
+                if summary["market_state"] is not None:
+                    market_state = summary["market_state"]
         account = load_account_snapshot(paths["account_state"]) if paths["account_state"].exists() else empty_account_snapshot()
-        event_counts = Counter(str(event.get("type", "unknown")) for event in events)
-        market_state = next((event.get("data", {}) for event in reversed(events) if event.get("type") == "market_state"), {})
         rows.append(
             {
                 "name": strategy.name,
@@ -211,22 +255,29 @@ def build_experiment_report(
     }
 
 
-def _read_jsonl_events(path: Path) -> Iterable[dict[str, Any]]:
-    if not path.exists():
-        return []
-    events: list[dict[str, Any]] = []
-    with path.open("r", encoding="utf-8") as handle:
-        for line in handle:
-            if not line.strip():
-                continue
-            try:
-                row = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if isinstance(row, dict):
-                events.append(row)
-    return events
+def _empty_experiment_summary() -> dict[str, Any]:
+    return {"event_counts": Counter(), "trades": [], "market_state": None}
 
+
+def _apply_experiment_event(summary: dict[str, Any], event: dict[str, Any]) -> None:
+    event_type = str(event.get("type", "unknown"))
+    data = event.get("data", {})
+    data = data if isinstance(data, dict) else {}
+    summary["event_counts"][event_type] += 1
+    if event_type == "market_state":
+        summary["market_state"] = data
+    elif event_type == "closed_trade":
+        try:
+            summary["trades"].append(ClosedTrade(**data))
+        except TypeError:
+            pass
+
+
+def _summarize_experiment_events(events: Any) -> dict[str, Any]:
+    summary = _empty_experiment_summary()
+    for event in events:
+        _apply_experiment_event(summary, event)
+    return summary
 
 def experiment_strategies_asdict() -> list[dict[str, str]]:
     return [asdict(strategy) for strategy in default_experiment_strategies()]

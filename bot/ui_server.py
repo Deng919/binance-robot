@@ -25,6 +25,7 @@ from bot.env_loader import (
 )
 from bot.exchange_rate import resolve_usdt_cny_rate
 from bot.experiments import build_experiment_report
+from bot.journal import JsonlJournal
 from bot.models import ClosedTrade, Position
 from bot.paper_broker import PaperBroker
 from bot.report import build_report
@@ -42,6 +43,11 @@ PROFILE_LABELS = {
     "20usdt_aggressive": "20U 激进",
 }
 
+_JOURNAL_SEGMENT_CACHE: dict[tuple[str, int], dict[str, dict[str, Any]]] = {}
+_JOURNAL_ACTIVE_CACHE: dict[tuple[str, int], dict[str, Any]] = {}
+_JOURNAL_PLAIN_SEGMENT_CACHE: dict[tuple[str, int, str], dict[str, Any]] = {}
+_JOURNAL_SEGMENT_CACHE_LOCK = threading.Lock()
+
 
 class LocalThreadingHTTPServer(ThreadingHTTPServer):
     def server_bind(self) -> None:
@@ -51,75 +57,140 @@ class LocalThreadingHTTPServer(ThreadingHTTPServer):
         self.server_port = int(port)
 
 
+def _empty_journal_summary(recent_limit: int) -> dict[str, Any]:
+    return {
+        "counts": Counter(),
+        "trades": [],
+        "top_signals": [],
+        "signal_reject_reasons": Counter(),
+        "risk_reject_reasons": Counter(),
+        "entry_modes": Counter(),
+        "market_state": None,
+        "position_updates": {},
+        "recent_events": deque(maxlen=max(0, int(recent_limit))),
+    }
+
+
+def _apply_journal_event(summary: dict[str, Any], event: dict[str, Any]) -> None:
+    event_type = str(event.get("type", "unknown"))
+    data = event.get("data", {})
+    data = data if isinstance(data, dict) else {}
+    summary["counts"][event_type] += 1
+    if summary["recent_events"].maxlen:
+        summary["recent_events"].append(event)
+    if event_type == "market_state":
+        summary["market_state"] = data
+    elif event_type == "closed_trade":
+        try:
+            summary["trades"].append(ClosedTrade(**data))
+        except TypeError:
+            pass
+        symbol = data.get("symbol")
+        if symbol:
+            summary["position_updates"][str(symbol)] = None
+    elif event_type == "open_position":
+        symbol = data.get("symbol")
+        if symbol:
+            summary["position_updates"][str(symbol)] = data
+    elif event_type == "signal":
+        summary["entry_modes"][str(data.get("entry_mode") or "UNKNOWN")] += 1
+        summary["top_signals"].append(data)
+        summary["top_signals"].sort(key=lambda row: row.get("score", {}).get("total", 0), reverse=True)
+        del summary["top_signals"][10:]
+    elif event_type == "signal_reject":
+        summary["signal_reject_reasons"][str(data.get("reason") or "unknown")] += 1
+    elif event_type == "risk_reject":
+        summary["risk_reject_reasons"][str(data.get("reason") or "unknown")] += 1
+
+
+def _summarize_journal_events(events: Any, recent_limit: int) -> dict[str, Any]:
+    summary = _empty_journal_summary(recent_limit)
+    for event in events:
+        _apply_journal_event(summary, event)
+    return summary
+
+
+def _merge_journal_summary(target: dict[str, Any], source: dict[str, Any]) -> None:
+    target["counts"].update(source["counts"])
+    target["trades"].extend(source["trades"])
+    target["top_signals"].extend(source["top_signals"])
+    target["top_signals"].sort(key=lambda row: row.get("score", {}).get("total", 0), reverse=True)
+    del target["top_signals"][10:]
+    target["signal_reject_reasons"].update(source["signal_reject_reasons"])
+    target["risk_reject_reasons"].update(source["risk_reject_reasons"])
+    target["entry_modes"].update(source["entry_modes"])
+    if source["market_state"] is not None:
+        target["market_state"] = source["market_state"]
+    target["position_updates"].update(source["position_updates"])
+    target["recent_events"].extend(source["recent_events"])
+
+
 def build_journal_snapshot(path: str | Path, recent_limit: int = 80) -> dict[str, Any]:
     journal_path = Path(path)
-    counts: Counter[str] = Counter()
-    trades: list[ClosedTrade] = []
-    top_signals: list[dict[str, Any]] = []
-    signal_reject_reasons: Counter[str] = Counter()
-    risk_reject_reasons: Counter[str] = Counter()
-    entry_modes: Counter[str] = Counter()
-    market_state: dict[str, Any] = {}
-    positions: dict[str, dict[str, Any]] = {}
-    recent_events: deque[dict[str, Any]] = deque(maxlen=max(0, int(recent_limit)))
+    journal = JsonlJournal(journal_path)
+    segment_paths = journal.segment_paths()
+    limit = max(0, int(recent_limit))
+    cache_key = (str(journal_path.resolve()), limit)
+    total = _empty_journal_summary(limit)
 
-    if journal_path.exists():
-        with journal_path.open("r", encoding="utf-8") as handle:
-            for line in handle:
-                if not line.strip():
-                    continue
-                try:
-                    event = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                if not isinstance(event, dict):
-                    continue
-                event_type = str(event.get("type", "unknown"))
-                data = event.get("data", {})
-                data = data if isinstance(data, dict) else {}
-                counts[event_type] += 1
-                if recent_events.maxlen:
-                    recent_events.append(event)
-                if event_type == "market_state":
-                    market_state = data
-                elif event_type == "closed_trade":
-                    try:
-                        trades.append(ClosedTrade(**data))
-                    except TypeError:
-                        pass
-                    symbol = data.get("symbol")
-                    if symbol:
-                        positions.pop(str(symbol), None)
-                elif event_type == "open_position":
-                    symbol = data.get("symbol")
-                    if symbol:
-                        positions[str(symbol)] = data
-                elif event_type == "signal":
-                    entry_mode = str(data.get("entry_mode") or "UNKNOWN")
-                    entry_modes[entry_mode] += 1
-                    top_signals.append(data)
-                    top_signals.sort(key=lambda row: row.get("score", {}).get("total", 0), reverse=True)
-                    del top_signals[10:]
-                elif event_type == "signal_reject":
-                    signal_reject_reasons[str(data.get("reason") or "unknown")] += 1
-                elif event_type == "risk_reject":
-                    risk_reject_reasons[str(data.get("reason") or "unknown")] += 1
+    with _JOURNAL_SEGMENT_CACHE_LOCK:
+        segment_cache = _JOURNAL_SEGMENT_CACHE.setdefault(cache_key, {})
+        for segment_path in segment_paths:
+            if segment_path == journal_path:
+                stat = segment_path.stat()
+                identity = (stat.st_dev, stat.st_ino)
+                active = _JOURNAL_ACTIVE_CACHE.get(cache_key)
+                if active is None or active["identity"] != identity or stat.st_size < active["offset"]:
+                    active = {"identity": identity, "offset": 0, "summary": _empty_journal_summary(limit)}
+                    _JOURNAL_ACTIVE_CACHE[cache_key] = active
+                active["offset"] = journal.consume_plain_path(
+                    segment_path,
+                    lambda event: _apply_journal_event(active["summary"], event),
+                    active["offset"],
+                )
+                summary = active["summary"]
+            else:
+                logical_name = segment_path.name.removesuffix(".gz")
+                if segment_path.suffix == ".gz":
+                    summary = segment_cache.get(logical_name)
+                    if summary is None:
+                        summary = _summarize_journal_events(journal.read_path(segment_path), limit)
+                        segment_cache[logical_name] = summary
+                else:
+                    plain_key = (cache_key[0], limit, logical_name)
+                    stat = segment_path.stat()
+                    identity = (stat.st_dev, stat.st_ino)
+                    plain = _JOURNAL_PLAIN_SEGMENT_CACHE.get(plain_key)
+                    if plain is None or plain["identity"] != identity or stat.st_size < plain["offset"]:
+                        plain = {"identity": identity, "offset": 0, "summary": _empty_journal_summary(limit)}
+                        _JOURNAL_PLAIN_SEGMENT_CACHE[plain_key] = plain
+                    plain["offset"] = journal.consume_plain_path(
+                        segment_path,
+                        lambda event: _apply_journal_event(plain["summary"], event),
+                        plain["offset"],
+                    )
+                    summary = plain["summary"]
+            _merge_journal_summary(total, summary)
+
+    positions = {
+        symbol: position for symbol, position in total["position_updates"].items() if position is not None
+    }
 
     diagnostics = {
-        "signal_reject_reasons": dict(signal_reject_reasons),
-        "risk_reject_reasons": dict(risk_reject_reasons),
-        "entry_modes": dict(entry_modes),
+        "signal_reject_reasons": dict(total["signal_reject_reasons"]),
+        "risk_reject_reasons": dict(total["risk_reject_reasons"]),
+        "entry_modes": dict(total["entry_modes"]),
     }
     return {
         "path": str(journal_path),
-        "exists": journal_path.exists(),
-        "event_counts": dict(counts),
+        "exists": bool(segment_paths),
+        "event_counts": dict(total["counts"]),
         "diagnostics": diagnostics,
-        "market_state": market_state,
-        "report": build_report(trades),
+        "market_state": total["market_state"] or {},
+        "report": build_report(total["trades"]),
         "open_positions": list(positions.values()),
-        "top_signals": top_signals,
-        "recent_events": list(recent_events),
+        "top_signals": total["top_signals"],
+        "recent_events": list(total["recent_events"]),
     }
 
 

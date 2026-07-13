@@ -1,0 +1,14 @@
+[Unit]
+Description=Rotate and compress Binance bot JSONL journals
+
+[Service]
+Type=oneshot
+User=binancebot
+Group=binancebot
+WorkingDirectory=/opt/binance-bot
+ExecStart=/opt/binance-bot/.venv/bin/python /opt/binance-bot/scripts/journal_maintenance.py --root /opt/binance-bot/data --max-bytes 134217728 --min-compress-age-seconds 600
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ReadWritePaths=/opt/binance-bot/data
+

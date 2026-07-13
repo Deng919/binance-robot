@@ -1,9 +1,10 @@
 # VPS 部署说明
 
-这份说明用于把机器人部署到 Ubuntu VPS，并用两个 `systemd` 服务长期运行：
+这份说明用于把机器人部署到 Ubuntu VPS，并用 `systemd` 长期运行交易服务和日志维护任务：
 
 - `binance-bot-ui`：本地仪表盘，监听 `127.0.0.1:8766`
 - `binance-bot-paper`：长期运行的模拟盘交易循环
+- `binance-bot-journal-maintenance.timer`：每小时轮转并压缩 JSONL 日志
 
 UI 默认只绑定服务器本机地址。不要直接暴露到公网，建议用 SSH 隧道、Cloudflare Access 或 Cloudflare Tunnel 访问。
 
@@ -81,9 +82,12 @@ ENABLE_REAL_ORDERS=false
 ```bash
 sudo cp /opt/binance-bot/deploy/systemd/binance-bot-ui.service /etc/systemd/system/
 sudo cp /opt/binance-bot/deploy/systemd/binance-bot-paper.service /etc/systemd/system/
+sudo cp /opt/binance-bot/deploy/systemd/binance-bot-journal-maintenance.service /etc/systemd/system/
+sudo cp /opt/binance-bot/deploy/systemd/binance-bot-journal-maintenance.timer /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now binance-bot-ui.service
 sudo systemctl enable --now binance-bot-paper.service
+sudo systemctl enable --now binance-bot-journal-maintenance.timer
 ```
 
 ## 6. 验证服务状态
@@ -92,6 +96,8 @@ sudo systemctl enable --now binance-bot-paper.service
 systemctl status binance-bot-ui.service --no-pager
 systemctl status binance-bot-paper.service --no-pager
 sudo -u binancebot /opt/binance-bot/.venv/bin/python /opt/binance-bot/scripts/health_check.py
+systemctl status binance-bot-journal-maintenance.timer --no-pager
+systemctl list-timers binance-bot-journal-maintenance.timer --no-pager
 ```
 
 查看实时日志：
@@ -99,9 +105,41 @@ sudo -u binancebot /opt/binance-bot/.venv/bin/python /opt/binance-bot/scripts/he
 ```bash
 journalctl -u binance-bot-ui.service -f
 journalctl -u binance-bot-paper.service -f
+journalctl -u binance-bot-journal-maintenance.service -f
 ```
 
-## 7. 安全打开仪表盘
+## 7. 日志维护
+
+维护任务保留当前写入文件 `events.jsonl`，文件超过 128 MiB 时将其轮转为带 UTC 时间戳的历史分片；分片静置 10 分钟后压缩为 `.gz`。报表和 UI 会透明读取当前文件、未压缩分片和压缩分片。任务不会自动删除历史记录。
+
+首次部署先预演，不修改文件：
+
+```bash
+sudo -u binancebot /opt/binance-bot/.venv/bin/python /opt/binance-bot/scripts/journal_maintenance.py \
+  --root /opt/binance-bot/data --max-bytes 134217728 --min-compress-age-seconds 600 --dry-run
+```
+
+确认输出后手动执行一次：
+
+```bash
+sudo systemctl start binance-bot-journal-maintenance.service
+sudo systemctl status binance-bot-journal-maintenance.service --no-pager
+```
+
+如需一次性压缩已冻结的 `data/archive` JSONL 文件：
+
+```bash
+sudo -u binancebot /opt/binance-bot/.venv/bin/python /opt/binance-bot/scripts/journal_maintenance.py \
+  --root /opt/binance-bot/data --max-bytes 134217728 --min-compress-age-seconds 600 --compress-archive
+```
+
+回滚定时任务不会删除或还原数据分片，只会停止后续维护：
+
+```bash
+sudo systemctl disable --now binance-bot-journal-maintenance.timer
+```
+
+## 8. 安全打开仪表盘
 
 在你自己的电脑上执行：
 
@@ -117,7 +155,7 @@ http://127.0.0.1:8766/
 
 如果你不是用 `root` 登录，把命令里的 `root` 换成实际用户名。
 
-## 8. 常用操作
+## 9. 常用操作
 
 重启服务：
 

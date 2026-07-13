@@ -1,3 +1,5 @@
+import gzip
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -18,6 +20,55 @@ class JournalReportStrategyTests(unittest.TestCase):
             rows = list(journal.read_events())
         self.assertEqual(rows[0]["type"], "signal")
         self.assertEqual(rows[0]["data"]["symbol"], "DOGEUSDT")
+
+    def test_journal_reads_plain_and_gzip_segments_before_current_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "events.jsonl"
+            first = {"type": "candidate", "data": {"sequence": 1}}
+            second = {"type": "signal", "data": {"sequence": 2}}
+            current = {"type": "closed_trade", "data": {"sequence": 3}}
+            path.with_name("events.jsonl.20260713T010000Z").write_text(
+                json.dumps(first) + "\n",
+                encoding="utf-8",
+            )
+            with gzip.open(path.with_name("events.jsonl.20260713T020000Z.gz"), "wt", encoding="utf-8") as handle:
+                handle.write(json.dumps(second) + "\n")
+            path.write_text("not-json\n" + json.dumps(current) + "\n", encoding="utf-8")
+
+            rows = list(JsonlJournal(path).read_events())
+
+        self.assertEqual([row["data"]["sequence"] for row in rows], [1, 2, 3])
+
+    def test_journal_does_not_double_count_plain_and_gzip_copy_of_same_segment(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "events.jsonl"
+            row = json.dumps({"type": "signal", "data": {"sequence": 1}}) + "\n"
+            plain = path.with_name("events.jsonl.20260713T010000Z")
+            plain.write_text(row, encoding="utf-8")
+            with gzip.open(f"{plain}.gz", "wt", encoding="utf-8") as handle:
+                handle.write(row)
+
+            rows = list(JsonlJournal(path).read_events())
+
+        self.assertEqual([event["data"]["sequence"] for event in rows], [1])
+
+    def test_consume_plain_path_resumes_at_last_complete_line(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "events.jsonl"
+            first = json.dumps({"type": "candidate", "data": {"sequence": 1}})
+            second = json.dumps({"type": "signal", "data": {"sequence": 2}})
+            split = len(second) // 2
+            path.write_text(first + "\n" + second[:split], encoding="utf-8")
+            rows = []
+
+            offset = JsonlJournal.consume_plain_path(path, rows.append)
+            with path.open("a", encoding="utf-8") as handle:
+                handle.write(second[split:] + "\n")
+            offset = JsonlJournal.consume_plain_path(path, rows.append, offset)
+            expected_size = path.stat().st_size
+
+        self.assertEqual([1, 2], [event["data"]["sequence"] for event in rows])
+        self.assertEqual(expected_size, offset)
 
     def test_report_summarizes_closed_trades(self):
         trade = ClosedTrade("DOGEUSDT", "LONG", 1.0, 1.2, 10, 2.0, 0.1, 1.9, "MANUAL", "A", "DIRECT_BREAKOUT")

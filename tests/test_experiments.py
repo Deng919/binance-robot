@@ -1,7 +1,9 @@
+import gzip
 import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from bot.experiments import (
     build_experiment_report,
@@ -68,6 +70,68 @@ class ExperimentTests(unittest.TestCase):
         self.assertEqual(rows[1]["name"], "break_retest")
         self.assertEqual(rows[1]["rank"], 2)
 
+    def test_build_experiment_report_combines_gzip_segment_and_current_journal(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            journal = root / "range_reversion" / "events.jsonl"
+            _write_closed_trade(journal, "SOLUSDT", 0.2, "RANGE_REVERSION")
+            historical = ClosedTrade(
+                symbol="DOGEUSDT",
+                direction="LONG",
+                entry_price=1.0,
+                exit_price=1.3,
+                quantity=1.0,
+                gross_pnl=0.3,
+                fees=0.0,
+                net_pnl=0.3,
+                exit_reason="MANUAL",
+                grade="A",
+                entry_mode="RANGE_REVERSION",
+                strategy_name="range_reversion",
+            )
+            with gzip.open(journal.with_name("events.jsonl.20260713T010000Z.gz"), "wt", encoding="utf-8") as handle:
+                handle.write(json.dumps({"type": "closed_trade", "data": historical.__dict__}) + "\n")
+
+            result = build_experiment_report(root, select_experiment_strategies("range_reversion"))
+
+        report = result["strategies"][0]["report"]
+        self.assertEqual(report["trade_count"], 2)
+        self.assertEqual(report["total_net_pnl"], 0.5)
+
+    def test_build_experiment_report_caches_immutable_gzip_segments(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            journal = root / "range_reversion" / "events.jsonl"
+            _write_closed_trade(journal, "SOLUSDT", 0.2, "RANGE_REVERSION")
+            segment = journal.with_name("events.jsonl.20260713T010000Z.gz")
+            segment.parent.mkdir(parents=True, exist_ok=True)
+            historical = ClosedTrade("DOGEUSDT", "LONG", 1, 1.3, 1, 0.3, 0, 0.3, "MANUAL", "A", "RANGE_REVERSION")
+            with gzip.open(segment, "wt", encoding="utf-8") as handle:
+                handle.write(json.dumps({"type": "closed_trade", "data": historical.__dict__}) + "\n")
+
+            with patch("bot.journal.gzip.open", wraps=gzip.open) as gzip_open:
+                build_experiment_report(root, select_experiment_strategies("range_reversion"))
+                _write_closed_trade(journal, "BTCUSDT", 0.1, "RANGE_REVERSION", append=True)
+                result = build_experiment_report(root, select_experiment_strategies("range_reversion"))
+
+        self.assertEqual(1, gzip_open.call_count)
+        self.assertEqual(3, result["strategies"][0]["report"]["trade_count"])
+
+    def test_build_experiment_report_tracks_appended_plain_segment(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            journal = root / "range_reversion" / "events.jsonl"
+            segment = journal.with_name("events.jsonl.20260713T010000Z")
+            segment.parent.mkdir(parents=True)
+            _write_closed_trade(segment, "SOLUSDT", 0.2, "RANGE_REVERSION")
+            strategies = select_experiment_strategies("range_reversion")
+            first = build_experiment_report(root, strategies)
+            _write_closed_trade(segment, "BTCUSDT", 0.1, "RANGE_REVERSION", append=True)
+            second = build_experiment_report(root, strategies)
+
+        self.assertEqual(1, first["strategies"][0]["report"]["trade_count"])
+        self.assertEqual(2, second["strategies"][0]["report"]["trade_count"])
+
     def test_run_experiment_loop_runs_every_strategy_with_isolated_files(self):
         calls = []
 
@@ -112,7 +176,7 @@ class ExperimentTests(unittest.TestCase):
         self.assertEqual(calls[0]["cost_model"], "cost:config.experiment-trend-breakout.yaml")
 
 
-def _write_closed_trade(path: Path, symbol: str, pnl: float, entry_mode: str) -> None:
+def _write_closed_trade(path: Path, symbol: str, pnl: float, entry_mode: str, append: bool = False) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     trade = ClosedTrade(
         symbol=symbol,
@@ -128,7 +192,8 @@ def _write_closed_trade(path: Path, symbol: str, pnl: float, entry_mode: str) ->
         entry_mode=entry_mode,
         strategy_name=entry_mode.lower(),
     )
-    path.write_text(json.dumps({"type": "closed_trade", "data": trade.__dict__}) + "\n", encoding="utf-8")
+    with path.open("a" if append else "w", encoding="utf-8") as handle:
+        handle.write(json.dumps({"type": "closed_trade", "data": trade.__dict__}) + "\n")
 
 
 if __name__ == "__main__":
